@@ -5,6 +5,33 @@ KChart Panel brings the hybrid rendering pipeline from
 The same query can be rendered as Line, Column, Area, Scatter, or Candlestick.
 Line and Scatter support SVG, Canvas, and WebGL renderer selection.
 
+## Installation
+
+Install **KChart Panel** from **Administration > Plugins and data > Plugins**
+in Grafana Cloud or self-managed Grafana. The
+[KChart Panel catalog listing](https://grafana.com/grafana/plugins/keneth80-kchart-panel/)
+has an [installation tab](https://grafana.com/grafana/plugins/keneth80-kchart-panel/installation/)
+with CLI and ZIP instructions for self-managed Grafana.
+
+KChart Panel requires Grafana 12.3 or later and a query that returns numeric
+fields. After installing, add a visualization to your dashboard and select
+**KChart Panel**.
+
+## Chart types
+
+| Chart type  | Renderer           | Data requirement                                        |
+| ----------- | ------------------ | ------------------------------------------------------- |
+| Line        | SVG, Canvas, WebGL | One or more numeric fields                              |
+| Column      | SVG                | One or more numeric fields                              |
+| Area        | SVG                | One or more numeric fields                              |
+| Scatter     | SVG, Canvas, WebGL | One or more numeric fields                              |
+| Candlestick | Canvas             | Numeric Open, High, Low, and Close fields               |
+
+Candlestick field matching is case-insensitive and accepts `시가`, `고가`,
+`저가`, and `종가` as aliases for Open, High, Low, and Close. Use the
+**Open field**, **High field**, **Low field**, and **Close field** selectors to
+map fields with other names.
+
 ## Data mapping
 
 - The first Grafana time field becomes the horizontal time axis.
@@ -16,25 +43,42 @@ Line and Scatter support SVG, Canvas, and WebGL renderer selection.
 - Frames without a time field use their row index as the horizontal axis.
 - Null values can be skipped or replaced with zero.
 - **X field** and **Y field** can override the automatic field selection.
-- **Series field** splits long-format rows into a separate series per category.
+- **Series field** splits long-format `X / Series / Y` rows into a separate
+  series per category. If several query frames contain the same category,
+  frame names distinguish their series.
+
+Clear a field selector to restore automatic mapping. The panel does not mutate
+Grafana data frames.
 
 ## Panel options
 
-- **Chart type**: Line, Column, Area, Scatter, or Candlestick
+- **Chart type**: Line (default), Column, Area, Scatter, or Candlestick
 - **Renderer**: SVG, Canvas, or WebGL for Line and Scatter
 - **X field**, **Y field**, and optional categorical **Series field**
-- **Open**, **High**, **Low**, and **Close field** overrides for Candlestick
+- **Open field**, **High field**, **Low field**, and **Close field** overrides for Candlestick
 - **Show legend**, **Show grid**, and **Show tooltip**
-- Optional **X-axis title**, **Y-axis title**, and **X-axis format**
+- Optional **X-axis title** and **Y-axis title**. **X-axis format** offers
+  Auto, Time, Date, Date and time, and Number. Time labels use the active
+  dashboard timezone.
 - **Show threshold lines** converts Grafana thresholds into KChart guide lines
-- Grafana **Data links** resolve against the currently hovered source row
-- With `nullMode: zero`, Data Link macros use the original source-row value rather
-  than the zero substituted only for rendering
-- **Smooth SVG line** for the SVG renderer
+- **Drag to zoom time range** updates the dashboard time range when you drag
+  across a time-axis chart. It is off by default.
+- **Smooth SVG line** for SVG Line and Area charts
 - **Animate updates**
-- **LTTB downsampling** for dense line data
-- **Line width**
+- **Line width** for Line and Area charts
 - **Null values**: skip invalid values or replace with zero
+
+### Downsampling
+
+Turn on **Enable downsampling** for dense Line or Area charts. It is off by
+default. Choose **Auto (recommended)** to use pixel-column min/max on compatible
+data and fall back to LTTB, **Pixel min/max** to preserve local extrema, or
+**LTTB** to preserve the overall shape within a sample budget. **Points per pixel**
+sets the density at which pixel-column downsampling starts for Auto and Pixel
+min/max (default: 4).
+
+Existing dashboards with downsampling enabled but no saved strategy keep
+**LTTB**. Newly configured panels default to **Auto** when downsampling is enabled.
 
 ## Runtime states
 
@@ -46,21 +90,18 @@ WebGL Line and Scatter automatically fall back to Canvas when WebGL is
 unavailable, throws during rendering, fails during update/resize, or emits a
 `webglcontextlost` event. Each series canvas and committed shader program is
 validated and monitored rather than assuming one healthy surface represents
-the whole chart. The panel displays the active fallback renderer and keeps the
-dashboard usable. Errors
-from asynchronous workers that KChart handles internally require a future
-KChart core error callback.
+the whole chart. The panel displays the active fallback renderer. Errors from
+asynchronous workers that KChart handles internally are not surfaced by the panel.
 
-Candlestick expects numeric fields named `Open`, `High`, `Low`, and `Close`.
-Field matching is case-insensitive and also accepts `시가`, `고가`, `저가`, and
-`종가`. Any role can be selected explicitly when query field names use another
-convention. Empty field selectors keep automatic mapping enabled.
+## Field styles and data links
 
 The panel uses one shared Y-axis. Use compatible units across visible numeric
 fields; mixed units display a warning. Grafana Unit and Decimals format Y-axis
 ticks and every chart tooltip, while Min/Max define the shared axis domain.
-Fixed, threshold, gradient, and continuous color modes are supported. In
-long-format data, category series inherit the mapped Y field configuration.
+Fixed, threshold, gradient, and continuous color modes are supported for Line,
+Area, Scatter, and Column. Candlestick keeps its up/down colors. In long-format
+data, category series inherit the mapped Y field configuration; Grafana field
+overrides cannot target individual category values.
 
 Configure Data Links in Grafana's **Field** options. Hover a chart point to
 show the panel's link trigger. The link supplier receives the original row
@@ -68,16 +109,11 @@ index, so `${__value.raw}`, `${__field.name}`, `${__from}`, `${__to}`, and
 dashboard variables such as `${service}` are interpolated by Grafana. One link
 opens directly; multiple links use Grafana's standard context menu.
 Keep **Show tooltip** enabled so the chart can identify the source point for
-the link.
+the link. When **Null values** is set to **Replace with zero**, data links still
+use the original source-row value.
 
 For live examples and the underlying chart API, visit the
 [KChart Playground](https://k-chart-playground.vercel.app/).
 
-## Requirements
-
-- Grafana 12.3 or later
-- A Grafana query that returns at least one numeric field
-
-The plugin does not mutate Grafana data frames. Maps, Three.js, CesiumJS,
-annotations, alert-state overlays, and Grafana field actions are outside the
-first release.
+Maps, Three.js, CesiumJS, annotations, alert-state overlays, and Grafana field
+actions are outside the current panel scope.
