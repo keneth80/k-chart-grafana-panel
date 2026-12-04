@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Update KChart to 1.30.1 so hidden series stay hidden when value-based colors change.
+## 1.1.0 (2026-12-04)
+
+- Synchronize the crosshair between time-axis KChart panels and other dashboard panels. In Grafana's Shared tooltip mode, display the nearest visible point's KChart tooltip as well.
+- Update KChart to 1.31.0 for the external tooltip API and preserve legend visibility when value-based series colors change.
 - Preserve legend series visibility across data refreshes that keep the existing chart controller.
 - Update axes and resize in place for relative-time dashboard refreshes and panel resizing, except when fixed margins or threshold guides must change.
 - Document Grafana catalog and CLI installation separately from local development.

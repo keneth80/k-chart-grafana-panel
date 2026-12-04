@@ -40,6 +40,18 @@ Candlestick field matching is case-insensitive and also recognizes the Korean
 aliases `시가`, `고가`, `저가`, and `종가`. Each OHLC role can also be mapped
 explicitly from the panel editor.
 
+## Shared crosshair and tooltip
+
+Time-axis charts share the cursor with other dashboard panels, including
+Grafana's Time series panel. In the dashboard's **Graph tooltip** setting:
+
+- **Shared crosshair** draws a vertical line at the time received from another panel.
+- **Shared tooltip** also shows KChart's tooltip for the nearest visible point,
+  provided **Show tooltip** is enabled in the KChart panel.
+
+Shared tooltips clear when the source cursor leaves and do not open Data Links
+or change normal tooltip behavior inside KChart. Non-time axes do not participate.
+
 ## Data mapping
 
 - The first `FieldType.time` field becomes the KChart time axis.

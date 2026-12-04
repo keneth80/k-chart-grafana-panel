@@ -2,6 +2,9 @@ import React from 'react';
 import {
   applyFieldOverrides,
   createTheme,
+  DashboardCursorSync,
+  DataHoverClearEvent,
+  DataHoverEvent,
   dateTime,
   EventBusSrv,
   FieldType,
@@ -13,7 +16,7 @@ import {
   type PanelData,
   type PanelProps,
 } from '@grafana/data';
-import type { DataLinksContextMenuProps } from '@grafana/ui';
+import { usePanelContext, type DataLinksContextMenuProps } from '@grafana/ui';
 import type {
   KChartSeriesTooltipContext,
   KChartSeriesTooltipResult,
@@ -75,6 +78,7 @@ jest.mock('@grafana/ui', () => ({
   ),
   ErrorBoundaryAlert: ({ children }: React.PropsWithChildren) => <>{children}</>,
   LoadingPlaceholder: () => null,
+  usePanelContext: jest.fn(),
   useStyles2: (getStyles: (theme: GrafanaTheme2) => unknown) => getStyles(testTheme),
   useTheme2: () => testTheme,
 }));
@@ -149,6 +153,7 @@ const panelProps = (): Props => ({
 });
 
 const mockCreateKChart = jest.mocked(createKChart<KChartPanelPoint>);
+const mockUsePanelContext = jest.mocked(usePanelContext);
 const makeController = () => {
   const hiddenSeries = new Set<string>();
   const controller = {
@@ -158,6 +163,8 @@ const makeController = () => {
     updateAxes: jest.fn(),
     updateSeries: jest.fn(),
     resize: jest.fn(),
+    showTooltipAtX: jest.fn(() => true),
+    hideTooltip: jest.fn(),
     destroy: jest.fn(),
     getState: jest.fn(() => ({ hiddenSeries }) as KChartState<KChartPanelPoint>),
   };
@@ -168,6 +175,47 @@ const makeController = () => {
 };
 
 const controllers: Array<ReturnType<typeof makeController>> = [];
+
+const cursorBuses = (mode?: DashboardCursorSync | (() => DashboardCursorSync)) => {
+  const root = new EventBusSrv();
+  const local = root.newScopedBus('kchart', { onlyLocal: false });
+  const remote = root.newScopedBus('timeseries', { onlyLocal: false });
+  mockUsePanelContext.mockReturnValue({
+    eventsScope: 'dashboard',
+    eventBus: local,
+    sync: typeof mode === 'function' || mode === undefined ? mode : () => mode,
+  });
+  return { local, remote };
+};
+
+const timePlot = (controller: ReturnType<typeof makeController>, left = 40) => {
+  const scale = Object.assign((date: Date) => (date.valueOf() - initialFrom) / 1000, {
+    invert: (x: number) => new Date(initialFrom + x * 1000),
+  });
+  controller.getState.mockReturnValue({
+    ...controller.getState(),
+    size: { width: 660, height: 280 },
+    margin: { left, top: 25, right: 20, bottom: 35 },
+    plotSize: { width: 640 - left, height: 220 },
+    scales: [{ field: '__x', type: 'time', placement: 'bottom', scale }],
+  });
+};
+
+const moveCursor = (chart: HTMLElement, clientX: number, clientY: number) =>
+  fireEvent(chart, new MouseEvent('pointermove', { clientX, clientY }));
+
+const mockChartRect = (chart: HTMLElement) =>
+  jest.spyOn(chart, 'getBoundingClientRect').mockReturnValue({
+    x: 100,
+    y: 200,
+    left: 100,
+    top: 200,
+    right: 760,
+    bottom: 480,
+    width: 660,
+    height: 280,
+    toJSON: () => ({}),
+  });
 
 async function renderPanel(props = panelProps()) {
   const view = render(<KChartPanel {...props} />);
@@ -181,6 +229,7 @@ async function renderPanel(props = panelProps()) {
 describe('KChartPanel controller lifecycle', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUsePanelContext.mockReset();
     controllers.length = 0;
     mockCreateKChart.mockImplementation(() => {
       const controller = makeController();
@@ -190,6 +239,247 @@ describe('KChartPanel controller lifecycle', () => {
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it.each([DashboardCursorSync.Crosshair, DashboardCursorSync.Tooltip])(
+    'publishes only the latest plot hover per frame and clears it on leave (mode %s)',
+    async (mode) => {
+      const { local } = cursorBuses(mode);
+      const publish = jest.spyOn(local, 'publish');
+      const frame = jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(42);
+      const cancel = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+      await renderPanel();
+      timePlot(controllers[0]);
+      const chart = screen.getByTestId('kchart-panel');
+      mockChartRect(chart);
+      moveCursor(chart, 150, 300);
+      moveCursor(chart, 250, 300);
+      expect(frame).toHaveBeenCalledTimes(1);
+      expect(publish).not.toHaveBeenCalled();
+
+      frame.mock.calls[0][0](0);
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: DataHoverEvent.type,
+          origin: local,
+          payload: { point: { time: initialFrom + 110_000, panelRelY: 75 / 220 } },
+        })
+      );
+      expect(screen.getByTestId('kchart-shared-crosshair')).not.toBeVisible();
+
+      moveCursor(chart, 350, 300);
+      fireEvent(chart, new Event('pointerleave'));
+      expect(cancel).toHaveBeenCalledWith(42);
+      expect(publish).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: DataHoverClearEvent.type, origin: local })
+      );
+      frame.mock.calls[1][0](1);
+      expect(publish).toHaveBeenCalledTimes(2);
+
+      moveCursor(chart, 120, 300);
+      frame.mock.calls[2][0](2);
+      expect(publish).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('projects foreign hovers using the current plot and ignores its own hover and clear', async () => {
+    const { local, remote } = cursorBuses(DashboardCursorSync.Crosshair);
+    const rerender = await renderPanel();
+    timePlot(controllers[0]);
+    const line = screen.getByTestId('kchart-shared-crosshair');
+    const hover = (time: number) => new DataHoverEvent({ point: { time } });
+    local.publish(hover(initialFrom + 100_000));
+    expect(line).not.toBeVisible();
+
+    remote.publish(hover(initialFrom + 100_000));
+    expect(line).toBeVisible();
+    expect(line).toHaveStyle({ left: '140px', top: '25px', height: '220px' });
+    local.publish(new DataHoverClearEvent());
+    expect(line).toBeVisible();
+
+    timePlot(controllers[0], 50);
+    await rerender({ width: 680 });
+    expect(line).toHaveStyle({ left: '150px' });
+    remote.publish(hover(initialFrom - 1000));
+    expect(line).not.toBeVisible();
+    remote.publish(hover(initialFrom));
+    expect(line).toBeVisible();
+    remote.publish(new DataHoverClearEvent());
+    expect(line).not.toBeVisible();
+    expect(controllers[0].showTooltipAtX).not.toHaveBeenCalled();
+    expect(controllers[0].hideTooltip).not.toHaveBeenCalled();
+  });
+
+  it('reapplies the external tooltip after data updates and clears it without publishing back', async () => {
+    const { local, remote } = cursorBuses(DashboardCursorSync.Tooltip);
+    const publish = jest.spyOn(local, 'publish');
+    const rerender = await renderPanel();
+    const [controller] = controllers;
+    timePlot(controller);
+    const line = screen.getByTestId('kchart-shared-crosshair');
+    const time = initialFrom + 100_000;
+
+    remote.publish(new DataHoverEvent({ point: { time } }));
+    expect(line).toBeVisible();
+    expect(controller.showTooltipAtX).toHaveBeenCalledWith(time);
+
+    await rerender({ data: panelData([10, 40]) });
+    expect(mockCreateKChart).toHaveBeenCalledTimes(1);
+    expect(controller.showTooltipAtX).toHaveBeenCalledTimes(2);
+    expect(controller.showTooltipAtX).toHaveBeenLastCalledWith(time);
+    expect(controller.updateData.mock.invocationCallOrder[0]).toBeLessThan(
+      controller.showTooltipAtX.mock.invocationCallOrder[1]
+    );
+
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom - 1 } }));
+    expect(line).not.toBeVisible();
+    expect(controller.hideTooltip).toHaveBeenCalledTimes(1);
+    remote.publish(new DataHoverEvent({ point: { time } }));
+    remote.publish(new DataHoverClearEvent());
+    expect(line).not.toBeVisible();
+    expect(controller.hideTooltip).toHaveBeenCalledTimes(2);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('hides the external tooltip when the live mode changes and clears it on disposal', async () => {
+    const sync = jest.fn(() => DashboardCursorSync.Tooltip);
+    const { remote } = cursorBuses(sync);
+    const props = panelProps();
+    const view = render(<KChartPanel {...props} />);
+    await act(async () => {});
+    const [controller] = controllers;
+    timePlot(controller);
+    const time = initialFrom + 100_000;
+    remote.publish(new DataHoverEvent({ point: { time } }));
+    expect(controller.showTooltipAtX).toHaveBeenCalledTimes(1);
+
+    sync.mockReturnValue(DashboardCursorSync.Crosshair);
+    remote.publish(new DataHoverEvent({ point: { time } }));
+    expect(controller.showTooltipAtX).toHaveBeenCalledTimes(1);
+    expect(controller.hideTooltip).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('kchart-shared-crosshair')).toBeVisible();
+    await act(async () => view.rerender(<KChartPanel {...props} />));
+
+    sync.mockReturnValue(DashboardCursorSync.Tooltip);
+    await act(async () => view.rerender(<KChartPanel {...props} />));
+    expect(controller.showTooltipAtX).toHaveBeenCalledTimes(2);
+
+    sync.mockReturnValue(DashboardCursorSync.Off);
+    remote.publish(new DataHoverClearEvent());
+    expect(controller.hideTooltip).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('kchart-shared-crosshair')).not.toBeVisible();
+
+    sync.mockReturnValue(DashboardCursorSync.Tooltip);
+    remote.publish(new DataHoverEvent({ point: { time } }));
+    expect(controller.showTooltipAtX).toHaveBeenCalledTimes(3);
+    view.unmount();
+    expect(controller.hideTooltip).toHaveBeenCalledTimes(3);
+    expect(controller.hideTooltip.mock.invocationCallOrder[2]).toBeLessThan(
+      controller.destroy.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('keeps the shared crosshair but does not open tooltips when the panel has tooltips disabled', async () => {
+    const { remote } = cursorBuses(DashboardCursorSync.Tooltip);
+    const props = panelProps();
+    await renderPanel({ ...props, options: { ...props.options, showTooltip: false } });
+    const [controller] = controllers;
+    timePlot(controller);
+
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom + 100_000 } }));
+    expect(screen.getByTestId('kchart-shared-crosshair')).toBeVisible();
+    expect(controller.showTooltipAtX).not.toHaveBeenCalled();
+  });
+
+  it.each(['off', 'unavailable', 'row index'])('does not connect dashboard hover when %s', async (reason) => {
+    const mode =
+      reason === 'off' ? DashboardCursorSync.Off : reason === 'row index' ? DashboardCursorSync.Crosshair : undefined;
+    const { local } = cursorBuses(mode);
+    const subscribe = jest.spyOn(local, 'getStream');
+    const publish = jest.spyOn(local, 'publish');
+    const props = panelProps();
+    if (reason === 'row index') {
+      props.data = { ...props.data, series: [toDataFrame({ fields: [{ name: 'Requests', values: [10, 20] }] })] };
+    }
+    await renderPanel(props);
+    moveCursor(screen.getByTestId('kchart-panel'), 200, 200);
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('kchart-shared-crosshair')).not.toBeInTheDocument();
+  });
+
+  it('stops exchanging hovers when Grafana switches sync off before the panel rerenders', async () => {
+    const sync = jest.fn(() => DashboardCursorSync.Crosshair);
+    const { local, remote } = cursorBuses(sync);
+    const frame = jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(42);
+    const publish = jest.spyOn(local, 'publish');
+    await renderPanel();
+    timePlot(controllers[0]);
+    const chart = screen.getByTestId('kchart-panel');
+    const line = screen.getByTestId('kchart-shared-crosshair');
+    mockChartRect(chart);
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom + 100_000 } }));
+    expect(line).toBeVisible();
+    moveCursor(chart, 250, 300);
+    expect(frame).toHaveBeenCalledTimes(1);
+
+    sync.mockReturnValue(DashboardCursorSync.Off);
+    frame.mock.calls[0][0](0);
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom + 150_000 } }));
+    moveCursor(chart, 300, 300);
+    expect(line).not.toBeVisible();
+    expect(publish).not.toHaveBeenCalled();
+    expect(frame).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not clear a newer hover from another panel on a late local leave', async () => {
+    const { local, remote } = cursorBuses(DashboardCursorSync.Crosshair);
+    const frame = jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(42);
+    const publish = jest.spyOn(local, 'publish');
+    await renderPanel();
+    timePlot(controllers[0]);
+    const chart = screen.getByTestId('kchart-panel');
+    mockChartRect(chart);
+    moveCursor(chart, 250, 300);
+    frame.mock.calls[0][0](0);
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom + 150_000 } }));
+    expect(screen.getByTestId('kchart-shared-crosshair')).not.toBeVisible();
+    fireEvent(chart, new Event('pointerleave'));
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('disconnects old controller subscriptions and cancels pending hovers on replacement and unmount', async () => {
+    const { local, remote } = cursorBuses(DashboardCursorSync.Crosshair);
+    const frame = jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(42);
+    const cancel = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    const publish = jest.spyOn(local, 'publish');
+    const props = panelProps();
+    const view = render(<KChartPanel {...props} />);
+    await act(async () => {});
+    timePlot(controllers[0]);
+    moveCursor(screen.getByTestId('kchart-panel'), 140, 200);
+    expect(frame).toHaveBeenCalledTimes(1);
+
+    await act(async () => view.rerender(<KChartPanel {...props} options={{ ...props.options, renderer: 'canvas' }} />));
+    expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledWith(42);
+    frame.mock.calls[0][0](0);
+    expect(publish).not.toHaveBeenCalled();
+
+    const [old, current] = controllers;
+    old.getState.mockClear();
+    timePlot(current);
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom + 100_000 } }));
+    expect(old.getState).not.toHaveBeenCalled();
+    expect(screen.getByTestId('kchart-shared-crosshair')).toBeVisible();
+    view.unmount();
+    current.getState.mockClear();
+    remote.publish(new DataHoverEvent({ point: { time: initialFrom + 200_000 } }));
+    expect(current.getState).not.toHaveBeenCalled();
+  });
 
   it('updates only the axes when the dashboard time range moves', async () => {
     const rerender = await renderPanel();
@@ -535,6 +825,38 @@ describe('KChartPanel controller lifecycle', () => {
     expect(html).toContain('>Requests</strong>');
     expect(html).toContain('y: 10.0');
     expect(screen.getByRole('link', { name: /Open data link/ })).toHaveAttribute('href', '/requests');
+  });
+
+  it('formats an external tooltip without creating or replacing the local Data Link target', async () => {
+    const props = panelProps();
+    const data = panelDataWithFields([
+      { name: 'Requests', values: [10, 20], config: { links: [{ title: 'Details', url: '/requests' }] } },
+      { name: 'Errors', values: [1, 2], config: { links: [{ title: 'Details', url: '/errors' }] } },
+    ]);
+    await renderPanel({ ...props, data });
+    const [config] = mockCreateKChart.mock.calls[0];
+    const [requests, errors] = config.series;
+    const point = config.data[0];
+    const format = (series: typeof requests, source?: 'external') =>
+      config.tooltip?.formatter?.({
+        data: point,
+        series,
+        x: point.__x,
+        y: point[series.yField ?? '__metric_0'],
+        color: 'blue',
+        source,
+      });
+
+    expect(format(errors, 'external')).toContain('>Errors</strong>');
+    expect(screen.queryByTestId('kchart-data-links')).not.toBeInTheDocument();
+    await act(async () => {
+      format(requests);
+    });
+    const link = screen.getByRole('link', { name: /Open data link.*Requests/ });
+    expect(link).toHaveAttribute('href', '/requests');
+    expect(format(errors, 'external')).toContain('y: 1');
+    expect(link).toHaveAttribute('href', '/requests');
+    expect(screen.queryByRole('link', { name: /Open data link.*Errors/ })).not.toBeInTheDocument();
   });
 
   it('uses the refreshed field links when the original chart formatter receives a new point', async () => {

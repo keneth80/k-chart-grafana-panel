@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import type { Locator } from '@playwright/test';
 
 test('should display "No data" in case panel data is empty', async ({
   gotoPanelEditPage,
@@ -363,3 +364,127 @@ test('should resolve Grafana Data Links for the hovered chart point', async ({
   await expect(link).toHaveAttribute('href', /from=\d+/);
   await expect(link).toHaveAttribute('href', /to=\d+/);
 });
+
+for (const { fileName, mode, title } of [
+  {
+    fileName: 'shared-crosshair.json',
+    mode: 1,
+    title: 'shares and clears the dashboard crosshair in both directions with Grafana Time series',
+  },
+  {
+    fileName: 'shared-tooltip.json',
+    mode: 2,
+    title: 'shares and clears dashboard tooltips in both directions with Grafana Time series',
+  },
+]) {
+  test(title, async ({ gotoDashboardPage, page, readProvisionedDashboard, request }) => {
+    const dashboard = (await readProvisionedDashboard({
+      fileName,
+    })) as typeof import('../provisioning/dashboards/shared-crosshair.json');
+    const nativePanel = dashboard.panels.find((panel) => panel.type === 'timeseries');
+    const kchartPanel = dashboard.panels.find((panel) => panel.type === 'keneth80-kchart-panel');
+    if (!nativePanel || !kchartPanel) {
+      throw new Error(`${fileName} needs a Grafana Time series and a KChart panel.`);
+    }
+
+    const response = await request.get(`/api/dashboards/uid/${dashboard.uid}`);
+    await expect(response, `Grafana must load ${fileName}`).toBeOK();
+    const provisioned = await response.json();
+    expect(provisioned.dashboard).toMatchObject({
+      graphTooltip: mode,
+      time: dashboard.time,
+      panels: expect.arrayContaining([
+        expect.objectContaining({ id: nativePanel.id, type: nativePanel.type }),
+        expect.objectContaining({ id: kchartPanel.id, type: kchartPanel.type }),
+      ]),
+    });
+
+    const dashboardPage = await gotoDashboardPage({ uid: dashboard.uid });
+    const native = dashboardPage.getPanelById(String(nativePanel.id)).locator;
+    const kchart = dashboardPage.getPanelById(String(kchartPanel.id)).locator;
+    const nativePlot = native.locator('.u-over');
+    const nativeCursor = nativePlot.locator('.u-cursor-x');
+    const chart = kchart.getByTestId('kchart-panel');
+    const kchartPlot = chart.locator('rect.kchart-tooltip-overlay');
+    const kchartCursor = kchart.getByTestId('kchart-shared-crosshair');
+    const kchartTooltip = chart.locator('.kchart-tooltip');
+    const nativeTooltip = page
+      .locator('[aria-live="polite"][aria-atomic="true"]')
+      .filter({ has: page.getByText('Grafana requests', { exact: true }) });
+    const outsidePlots = native.getByText(nativePanel.title, { exact: true });
+
+    const hoverPlot = async (plot: Locator, xRatio: number) => {
+      const box = await plot.boundingBox();
+      if (!box) {
+        throw new Error('The plot did not render.');
+      }
+      await plot.hover({ position: { x: Math.round(box.width * xRatio), y: Math.round(box.height / 2) } });
+    };
+    const expectCursorAt = async (cursor: Locator, plot: Locator, xRatio: number) => {
+      await expect(cursor).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [line, area] = await Promise.all([cursor.boundingBox(), plot.boundingBox()]);
+          return line && area ? (line.x - area.x) / area.width : Number.NaN;
+        })
+        .toBeCloseTo(xRatio, 1);
+    };
+
+    await expect(chart).toHaveAttribute('data-renderer', 'svg');
+    await expect(kchartPlot).toBeVisible();
+    await expect(nativePlot).toBeVisible();
+    await outsidePlots.hover();
+    await expect(nativeCursor).toHaveCount(1);
+    await expect(kchartCursor).toHaveCount(1);
+    await expect(nativeCursor).toBeHidden();
+    await expect(kchartCursor).toBeHidden();
+
+    await test.step('KChart hover and leave update the native crosshair', async () => {
+      await hoverPlot(kchartPlot, 0.25);
+      await expectCursorAt(nativeCursor, nativePlot, 0.25);
+      if (mode === 2) {
+        await expect(nativeTooltip).toBeVisible();
+        await expect(nativeTooltip).toContainText('40');
+        await expect(kchartTooltip).toBeVisible();
+        await expect(kchartTooltip).toContainText('y: 50');
+        await expect(kchartTooltip).not.toHaveAttribute('data-kchart-tooltip-source', 'external');
+      }
+      await outsidePlots.hover();
+      await expect(nativeCursor).toBeHidden();
+      if (mode === 2) {
+        await expect(nativeTooltip).toBeHidden();
+      }
+    });
+
+    await test.step('Native hover and leave update the KChart crosshair', async () => {
+      await hoverPlot(nativePlot, 0.75);
+      await expectCursorAt(kchartCursor, kchartPlot, 0.75);
+      if (mode === 2) {
+        await expect(kchartTooltip).toBeVisible();
+        await expect(kchartTooltip).toHaveAttribute('data-kchart-tooltip-source', 'external');
+        await expect(kchartTooltip).toContainText('y: 75');
+        await expect(kchartTooltip).toHaveCSS('pointer-events', 'none');
+        await expect(kchartTooltip.locator('.kchart-tooltip-pin')).toHaveCount(0);
+      } else {
+        await expect(kchartTooltip).toBeHidden();
+      }
+      await outsidePlots.hover();
+      await expect(kchartCursor).toBeHidden();
+      await expect(kchartTooltip).toBeHidden();
+    });
+
+    if (mode === 2) {
+      await test.step('Local KChart hover takes over without being dismissed by a remote clear', async () => {
+        await hoverPlot(nativePlot, 0.75);
+        await expect(kchartTooltip).toHaveAttribute('data-kchart-tooltip-source', 'external');
+        await hoverPlot(kchartPlot, 0.25);
+        await expect(kchartCursor).toBeHidden();
+        await expect(kchartTooltip).toBeVisible();
+        await expect(kchartTooltip).toContainText('y: 50');
+        await expect(kchartTooltip).not.toHaveAttribute('data-kchart-tooltip-source', 'external');
+        await outsidePlots.hover();
+        await expect(kchartTooltip).toBeHidden();
+      });
+    }
+  });
+}

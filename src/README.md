@@ -68,6 +68,17 @@ Grafana data frames.
 - **Line width** for Line and Area charts
 - **Null values**: skip invalid values or replace with zero
 
+### Shared crosshair and tooltip
+
+The dashboard's **Graph tooltip** setting synchronizes time-axis cursors between
+KChart and other panels such as Grafana's Time series. **Shared crosshair** shows
+the remote time as a vertical line. **Shared tooltip** also displays KChart's
+tooltip for the nearest visible point when **Show tooltip** is enabled.
+
+Shared tooltips are read-only and do not set a Data Link target. Moving the
+pointer into KChart restores normal local hover behavior. Non-time axes do not
+participate.
+
 ### Downsampling
 
 Turn on **Enable downsampling** for dense Line or Area charts. It is off by

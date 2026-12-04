@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GrafanaTheme2, LoadingState, PanelProps, TimeRange } from '@grafana/data';
+import { DashboardCursorSync, GrafanaTheme2, LoadingState, PanelProps, TimeRange } from '@grafana/data';
 import type { TimeZone } from '@grafana/schema';
 import { PanelDataErrorView } from '@grafana/runtime';
 import {
@@ -8,6 +8,7 @@ import {
   DataLinksContextMenu,
   ErrorBoundaryAlert,
   LoadingPlaceholder,
+  usePanelContext,
   useStyles2,
   useTheme2,
 } from '@grafana/ui';
@@ -72,10 +73,13 @@ import {
   supportsWebglFallback,
   type KChartRenderPhase,
 } from '../kchart/renderRecovery';
+import { connectSharedCursor, isSharedCursorMode } from '../kchart/sharedCursor';
 import { timeRangeFromDomain } from '../kchart/timeRange';
 import type { KChartPanelOptions } from '../types';
 
 interface Props extends PanelProps<KChartPanelOptions> {}
+
+const useAvailablePanelContext = typeof usePanelContext === 'function' ? usePanelContext : () => undefined;
 
 const getStyles = (theme: GrafanaTheme2) => ({
   wrapper: css`
@@ -145,6 +149,13 @@ const getStyles = (theme: GrafanaTheme2) => ({
   chart: css`
     position: absolute;
     inset: 0;
+  `,
+  sharedCrosshair: css`
+    position: absolute;
+    z-index: 5;
+    width: 1px;
+    background: ${theme.colors.text.secondary};
+    pointer-events: none;
   `,
   warning: css`
     position: absolute;
@@ -601,6 +612,8 @@ const KChartPanelContent: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<KChartController<KChartPanelPoint> | null>(null);
+  const sharedCrosshairRef = useRef<HTMLDivElement>(null);
+  const sharedCursorRef = useRef<ReturnType<typeof connectSharedCursor>>();
   const renderedDataRef = useRef<KChartPanelPoint[] | null>(null);
   const renderedAxesKeyRef = useRef<string>();
   const renderedSeriesIdentitiesRef = useRef(new Map<string, string>());
@@ -618,6 +631,9 @@ const KChartPanelContent: React.FC<Props> = ({
   const [retryGeneration, setRetryGeneration] = useState(0);
   const theme = useTheme2();
   const styles = useStyles2(getStyles);
+  const panelContext = useAvailablePanelContext();
+  const readCursorSync = panelContext?.sync;
+  const cursorSyncMode = readCursorSync?.();
   const chartType = options.chartType ?? 'line';
   const rendererSelectionKey = `${chartType}:${options.renderer}`;
   const model = useMemo(() => {
@@ -630,6 +646,8 @@ const KChartPanelContent: React.FC<Props> = ({
       preserveDuplicateX: chartType === 'scatter',
     });
   }, [chartType, data.series, fieldConfig, options.nullMode, options.seriesField, options.xField, options.yField]);
+  const sharedCursorBus =
+    model.xType === 'time' && isSharedCursorMode(cursorSyncMode) ? panelContext?.eventBus : undefined;
   const renderModel = useMemo(() => {
     if (chartType !== 'column') {
       return model;
@@ -799,6 +817,8 @@ const KChartPanelContent: React.FC<Props> = ({
     thresholdGuideLines,
   });
   const destroyCurrentController = useCallback(() => {
+    sharedCursorRef.current?.dispose();
+    sharedCursorRef.current = undefined;
     const controller = controllerRef.current;
     controllerRef.current = null;
     if (controller) {
@@ -922,22 +942,21 @@ const KChartPanelContent: React.FC<Props> = ({
             },
             tooltip: {
               visible: renderOptions.showTooltip,
-              formatter: ({ data, series: tooltipSeries, x, y, color }) => {
+              formatter: ({ data, series: tooltipSeries, x, y, color, source }) => {
                 const { model, options, timeZone } = readRenderContext();
                 const selectorMatch = /^kchart-grafana-series-(\d+)$/.exec(tooltipSeries.selector);
                 const isColumn = options.chartType === 'column';
                 const metric = selectorMatch
                   ? model.metrics[Number(selectorMatch[1])]
-                  : isColumn
+                  : isColumn || source === 'external'
                     ? model.metrics.find((item) => item.key === tooltipSeries.yField)
-                    : (model.metrics.find((item) => item.displayName === tooltipSeries.displayName) ?? model.metrics[0]);
-                if (metric) {
+                    : (model.metrics.find((item) => item.displayName === tooltipSeries.displayName) ??
+                      model.metrics[0]);
+                if (metric && source !== 'external') {
                   handleTooltipTarget(metric, data);
                 }
                 const label = (isColumn ? metric?.displayName : tooltipSeries.displayName) ?? tooltipSeries.selector;
-                return `<strong style="color:${escapeHtml(color)}">${escapeHtml(
-                  label
-                )}</strong><br/>x: ${escapeHtml(
+                return `<strong style="color:${escapeHtml(color)}">${escapeHtml(label)}</strong><br/>x: ${escapeHtml(
                   formatXAxisValue(x, options.xAxisFormat ?? 'auto', model.xField, timeZone, model.xType)
                 )}<br/>y: ${escapeHtml(formatConfiguredValue(metric, y))}`;
               },
@@ -1064,6 +1083,29 @@ const KChartPanelContent: React.FC<Props> = ({
     structureKey,
   ]);
 
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const controller = controllerRef.current;
+    const line = sharedCrosshairRef.current;
+    if (!sharedCursorBus || !container || !controller || !line) {
+      return;
+    }
+
+    const connection = connectSharedCursor(container, line, sharedCursorBus, controller, () => {
+      const mode = readCursorSync?.();
+      return mode === DashboardCursorSync.Tooltip && !readRenderContext().options.showTooltip
+        ? DashboardCursorSync.Crosshair
+        : mode;
+    });
+    sharedCursorRef.current = connection;
+    return () => {
+      if (sharedCursorRef.current === connection) {
+        sharedCursorRef.current = undefined;
+        connection.dispose();
+      }
+    };
+  }, [chartError, readCursorSync, readRenderContext, recoverFromLifecycleFailure, sharedCursorBus, structureKey]);
+
   useEffect(() => {
     const controller = controllerRef.current;
     if (!controller) {
@@ -1115,12 +1157,14 @@ const KChartPanelContent: React.FC<Props> = ({
         controller.updateData(renderModel.data);
         renderedDataRef.current = renderModel.data;
       }
+      sharedCursorRef.current?.refresh();
     } catch (error) {
       recoverFromLifecycleFailure(phase, error);
     }
   }, [
     axesKey,
     chartError,
+    cursorSyncMode,
     handleTooltipTarget,
     height,
     readAxes,
@@ -1180,6 +1224,15 @@ const KChartPanelContent: React.FC<Props> = ({
         data-time-range-zoom={Boolean(options.enableTimeRangeZoom && model.xType === 'time')}
         className={styles.chart}
       />
+      {sharedCursorBus && (
+        <div
+          ref={sharedCrosshairRef}
+          className={styles.sharedCrosshair}
+          data-testid="kchart-shared-crosshair"
+          hidden
+          aria-hidden="true"
+        />
+      )}
       {statusOverlay}
       {!statusOverlay && data.state === LoadingState.Loading && !fallbackNotice && (
         <div className={styles.loading} data-testid="kchart-updating-state">
