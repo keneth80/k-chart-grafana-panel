@@ -6,6 +6,26 @@ The panel renders Grafana numeric fields as Line, Column, Area, Scatter, or
 Candlestick charts. Line and Scatter let dashboard authors switch between SVG,
 Canvas, and WebGL without changing the query.
 
+## Installation
+
+KChart Panel requires Grafana 12.3 or later. In Grafana Cloud or self-managed
+Grafana, open **Administration > Plugins and data > Plugins** as an
+administrator, search for **KChart Panel**, and select **Install**.
+See the [KChart Panel catalog listing](https://grafana.com/grafana/plugins/keneth80-kchart-panel/)
+and its [installation tab](https://grafana.com/grafana/plugins/keneth80-kchart-panel/installation/)
+for other installation options.
+
+On a self-managed Grafana server, you can also use the
+[Grafana CLI](https://grafana.com/docs/grafana/latest/administration/cli/#install-the-latest-version-of-a-plugin):
+
+```bash
+grafana cli plugins install keneth80-kchart-panel
+```
+
+Restart Grafana after installing from the CLI. Then add a visualization to a
+dashboard, choose **KChart Panel**, and configure a query that returns numeric
+fields.
+
 ## Chart types
 
 | Chart type  | Renderer           | Data requirement                                        |
@@ -63,7 +83,7 @@ The **Axes** group adds optional X/Y titles and an X-axis label format (`Auto`,
 time, date, date-time, or number). Time labels use the active Grafana dashboard
 timezone.
 
-The **Interaction** group can opt into **Drag to zoom dashboard time range**.
+The **Interaction** group can opt into **Drag to zoom time range**.
 When enabled on a time-axis chart, dragging a horizontal range updates Grafana's
 dashboard time picker through the standard panel API. The option is disabled by
 default so existing dashboards keep their current selection behavior.
@@ -133,50 +153,59 @@ complete that path.
 
 ## Large datasets
 
-Enable **Downsampling** to reduce the number of points sent to the renderer.
-KChart Panel exposes the strategies provided by KChart 1.28:
+Turn on **Enable downsampling** to reduce the number of points rendered in
+dense Line and Area charts. Downsampling is off by default. When enabled,
+choose a **Downsampling strategy**:
 
 - **Auto (recommended)** selects pixel-column min/max for compatible sorted
-  numeric or time data and safely falls back when that path is not applicable.
+  numeric or time data and falls back to LTTB otherwise.
 - **Pixel min/max** preserves local extrema within each horizontal pixel column.
 - **LTTB** preserves the overall visual shape with a fixed sample budget.
 
-**Points per pixel** controls the rendering density and is clamped to a safe
-range. Existing dashboards that only stored the earlier boolean downsampling
-option keep their prior **LTTB** behavior. Newly configured panels use the
-explicit **Auto** default.
+**Points per pixel** sets the density at which pixel-column downsampling starts.
+The slider is available with Auto and Pixel min/max and defaults to 4.
+Existing dashboards with downsampling enabled but no saved strategy keep their
+prior **LTTB** behavior. Newly configured panels default to **Auto** when
+downsampling is enabled.
 
-## Getting started
+## Development
 
-1. Install dependencies:
+Use Node.js 22 or later, npm, and a running Docker engine with Docker Compose.
+Run the following commands from the repository root:
+
+1. Install the locked dependencies:
 
    ```bash
    npm ci
    ```
 
-2. Build and watch the plugin:
+2. Build the plugin into `dist/` and keep the watcher running:
 
    ```bash
    npm run dev
    ```
 
-3. Start the scaffolded Grafana development server:
+3. In a second terminal, start the Grafana development server:
 
    ```bash
    npm run server
    ```
 
-4. Open [http://localhost:3000](http://localhost:3000) and select **KChart Panel**.
+4. Open [http://localhost:3000](http://localhost:3000) and find
+   **Provisioned KChart Panel dashboard** under **Dashboards**. It contains
+   examples for all five chart types. To start from scratch, add a visualization
+   to a dashboard and select **KChart Panel**.
 
-The provisioned **Provisioned KChart Panel dashboard** includes Line, Area,
-Column, Scatter, and Candlestick examples using their compatible SVG, WebGL,
-and Canvas renderers.
+Docker Compose mounts `dist/` and allows the unsigned
+`keneth80-kchart-panel` plugin for local development. Reload the dashboard after
+a rebuild. If you change `src/plugin.json`, restart Grafana after rebuilding
+with `docker compose restart grafana`.
 
-The Docker development environment permits the unsigned plugin ID `keneth80-kchart-panel`.
 If port 3000 is already in use, run `GRAFANA_PORT=3010 npm run server` and open
-`http://localhost:3010`.
+[http://localhost:3010](http://localhost:3010). Stop the development server with
+`docker compose down`.
 
-## Verification
+### Verification
 
 ```bash
 npm run typecheck
@@ -184,6 +213,17 @@ npm run lint
 npm run test:ci
 npm run build
 ```
+
+With the Grafana development server running, install Playwright's Chromium
+browser and run the end-to-end tests:
+
+```bash
+npm exec playwright install chromium
+npm run e2e
+```
+
+If you changed the Grafana port, use
+`GRAFANA_URL=http://localhost:3010 npm run e2e`.
 
 The panel uses concrete KChart core and line-renderer entry points so unrelated
 maps, hierarchy charts, and datasets are not included in the plugin bundle.
