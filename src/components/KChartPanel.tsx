@@ -904,10 +904,16 @@ const KChartPanelContent: React.FC<Props> = ({
             margin: context.margin,
             axes: readAxes(),
             series,
+            theme: {
+              text: context.theme.colors.text.primary,
+              muted: context.theme.colors.text.secondary,
+              grid: context.theme.colors.border.medium,
+            },
             grid: {
               visible: renderOptions.showGrid,
               x: false,
               y: renderOptions.showGrid,
+              color: context.theme.colors.border.weak,
             },
             legend: {
               visible: renderOptions.showLegend,
@@ -919,14 +925,18 @@ const KChartPanelContent: React.FC<Props> = ({
               formatter: ({ data, series: tooltipSeries, x, y, color }) => {
                 const { model, options, timeZone } = readRenderContext();
                 const selectorMatch = /^kchart-grafana-series-(\d+)$/.exec(tooltipSeries.selector);
+                const isColumn = options.chartType === 'column';
                 const metric = selectorMatch
                   ? model.metrics[Number(selectorMatch[1])]
-                  : (model.metrics.find((item) => item.displayName === tooltipSeries.displayName) ?? model.metrics[0]);
+                  : isColumn
+                    ? model.metrics.find((item) => item.key === tooltipSeries.yField)
+                    : (model.metrics.find((item) => item.displayName === tooltipSeries.displayName) ?? model.metrics[0]);
                 if (metric) {
                   handleTooltipTarget(metric, data);
                 }
+                const label = (isColumn ? metric?.displayName : tooltipSeries.displayName) ?? tooltipSeries.selector;
                 return `<strong style="color:${escapeHtml(color)}">${escapeHtml(
-                  tooltipSeries.displayName ?? tooltipSeries.selector
+                  label
                 )}</strong><br/>x: ${escapeHtml(
                   formatXAxisValue(x, options.xAxisFormat ?? 'auto', model.xField, timeZone, model.xType)
                 )}<br/>y: ${escapeHtml(formatConfiguredValue(metric, y))}`;
@@ -985,7 +995,7 @@ const KChartPanelContent: React.FC<Props> = ({
 
     const { controller, seriesIdentities } = renderAttempt.value;
     const currentIdentities = new Set(seriesIdentities.values());
-    // KChart 1.28 has no public way to apply this snapshot to a new controller.
+    // KChart has no public way to apply this snapshot to a new controller.
     // Keep only matching series identities and leave the new legend unmodified.
     for (const identity of hiddenSeriesRef.current) {
       if (!currentIdentities.has(identity)) {

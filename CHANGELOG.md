@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update KChart to 1.30.1 so hidden series stay hidden when value-based colors change.
 - Preserve legend series visibility across data refreshes that keep the existing chart controller.
 - Update axes and resize in place for relative-time dashboard refreshes and panel resizing, except when fixed margins or threshold guides must change.
 - Document Grafana catalog and CLI installation separately from local development.

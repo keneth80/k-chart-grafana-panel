@@ -516,6 +516,27 @@ describe('KChartPanel controller lifecycle', () => {
     }
   );
 
+  it('formats the keyboard Column tooltip and Data Link for the field read by KChart', async () => {
+    const props = panelProps();
+    const data = panelDataWithFields([
+      { name: 'Requests', values: [10, 20], config: { decimals: 1, links: [{ title: 'Details', url: '/requests' }] } },
+      { name: 'Values', values: [99, 100], config: { decimals: 3, links: [{ title: 'Details', url: '/values' }] } },
+    ]);
+    await renderPanel({ ...props, data, options: { ...props.options, chartType: 'column' } });
+    const [config] = mockCreateKChart.mock.calls[0];
+    const [series] = config.series;
+    expect(series.yField).toBe('__metric_0');
+    const point = config.data[0];
+    let html: string | undefined;
+    await act(async () => {
+      html = config.tooltip?.formatter?.({ data: point, series, x: point.__x, y: point.__metric_0, color: 'blue' });
+    });
+
+    expect(html).toContain('>Requests</strong>');
+    expect(html).toContain('y: 10.0');
+    expect(screen.getByRole('link', { name: /Open data link/ })).toHaveAttribute('href', '/requests');
+  });
+
   it('uses the refreshed field links when the original chart formatter receives a new point', async () => {
     const linkConfig = (url: string): FieldConfigSource => ({
       defaults: { links: [{ title: 'Details', url }] },
