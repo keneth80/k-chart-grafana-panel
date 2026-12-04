@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a reproducible problem with KChart Panel.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a public form. Report suspected vulnerabilities via the [security policy](https://github.com/keneth80/k-chart-grafana-panel/security/policy).
+        Before posting, redact passwords, API keys, tokens, cookies, private URLs, and sensitive query or dashboard data from all text and attachments. Use synthetic data when possible.
+  - type: input
+    id: grafana-version
+    attributes:
+      label: Grafana version
+      placeholder: 'For example: 12.3.0'
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: KChart Panel plugin version
+      placeholder: 'For example: 1.0.9'
+    validations:
+      required: true
+  - type: dropdown
+    id: chart-type
+    attributes:
+      label: Chart type
+      options:
+        - Line
+        - Column
+        - Area
+        - Scatter
+        - Candlestick
+        - Not applicable or unknown
+    validations:
+      required: true
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      description: Select the configured renderer or the default for the chart type. Mention any reported fallback in the actual behavior.
+      options:
+        - SVG
+        - Canvas
+        - WebGL
+        - Not applicable or unknown
+    validations:
+      required: true
+  - type: input
+    id: data-source
+    attributes:
+      label: Data source
+      description: Give the data source type and version (if known), without instance names, URLs, or credentials.
+      placeholder: 'For example: Prometheus, TestData, or not applicable'
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the relevant panel options and, if useful, a minimal example with synthetic data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include any visible error and the browser and version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: console-logs
+    attributes:
+      label: Browser console logs
+      description: 'Paste relevant browser console entries containing [KChart Panel], if present. Redact secrets, private URLs, and sensitive data.'
+      render: text
+    validations:
+      required: false

@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest an improvement to KChart Panel.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a public form. Report suspected vulnerabilities via the [security policy](https://github.com/keneth80/k-chart-grafana-panel/security/policy).
+        Before posting, redact passwords, API keys, tokens, cookies, private URLs, and sensitive query or dashboard data from all text and attachments. Use synthetic examples when possible.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and use case
+      description: What are you trying to do in Grafana, and what is missing or difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the behavior you would like and how it would help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and context
+      description: Share any workarounds, related issues, or sanitized examples.
+    validations:
+      required: false
