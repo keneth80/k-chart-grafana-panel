@@ -39,6 +39,7 @@ export interface KChartMetricPointIndex {
 
 export interface KChartMetric extends KChartValueConfig {
   key: keyof KChartPanelPoint & string;
+  sourceIdentity?: string;
   fieldName: string;
   displayName: string;
   finitePoints?: KChartPanelPoint[];
@@ -170,6 +171,9 @@ const categoryMetricKey = (identity: string, category: string): string => {
   const encodedCategory = encodeURIComponent(category);
   return `__series_${identity.length}_${identity}_${encodedCategory.length}_${encodedCategory}`;
 };
+
+const metricSourceIdentity = (frame: string, ...fields: Field[]): string =>
+  JSON.stringify([frame, ...fields.map((field) => [field.name, Object.entries(field.labels ?? {}).sort()])]);
 
 const comparableX = (point: KChartPanelPoint): number => (point.__x instanceof Date ? point.__x.getTime() : point.__x);
 
@@ -431,6 +435,7 @@ export const buildKChartDataModel = (
           const key = `__metric_${metricIndex}`;
           metrics.push({
             key,
+            sourceIdentity: metricSourceIdentity(identity, field),
             fieldName: field.name,
             displayName: metricName(compatibleFrames, frame, field),
             ...valueConfig(field),
@@ -469,6 +474,7 @@ export const buildKChartDataModel = (
             const displayName = compatibleFrames.length > 1 ? `${frameLabel}: ${category}` : category;
             metric = {
               key: categoryMetricKey(identity, category),
+              sourceIdentity: metricSourceIdentity(identity, yField, seriesField),
               fieldName: category,
               displayName,
               ...valueConfig(yField),

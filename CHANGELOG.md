@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Preserve legend series visibility across data refreshes that keep the existing chart controller.
+- Update axes and resize in place for relative-time dashboard refreshes and panel resizing, except when fixed margins or threshold guides must change.
+
 ## 1.0.9 (2026-11-24)
 
 - Split release browser coverage into a Grafana 12.3 installation/runtime

@@ -78,7 +78,7 @@ test('should fall back to Canvas when WebGL is unavailable', async ({
   await expect(panelEditPage.panel.locator.getByTestId('kchart-renderer-fallback')).toContainText('switched to Canvas');
 });
 
-test('should recover with Canvas when the WebGL context is lost', async ({
+test('should recover with Canvas when a replacement WebGL context is lost', async ({
   gotoPanelEditPage,
   readProvisionedDashboard,
 }) => {
@@ -89,9 +89,14 @@ test('should recover with Canvas when the WebGL context is lost', async ({
   await panelEditPage.getCustomOptions('KChart Panel').getSelect('Renderer').selectOption('WebGL');
   await expect(panel).toHaveAttribute('data-renderer', 'webgl');
 
-  const webglCanvases = panel.locator('canvas[class*="kchart-webgl-canvas"]');
-  expect(await webglCanvases.count()).toBeGreaterThan(1);
-  await webglCanvases.nth(1).dispatchEvent('webglcontextlost');
+  const canvas = panel.locator('canvas.kchart-webgl-canvas-kchart-grafana-series-1');
+  const legendItem = panel.locator('.kchart-legend-item').nth(1);
+  await expect(canvas).toHaveCount(1);
+  await legendItem.click();
+  await expect(canvas).toHaveCount(0);
+  await legendItem.click();
+  await expect(canvas).toHaveCount(1);
+  await canvas.evaluate((node) => node.dispatchEvent(new Event('webglcontextlost', { cancelable: true })));
 
   await expect(panel).toHaveAttribute('data-renderer', 'canvas');
   await expect(panelEditPage.panel.locator.getByTestId('kchart-renderer-fallback')).toContainText(

@@ -67,6 +67,7 @@ import {
 import {
   assertWebglRenderSurface,
   readableError,
+  rendererForChartType,
   renderWithRendererFallback,
   supportsWebglFallback,
   type KChartRenderPhase,
@@ -245,41 +246,39 @@ const seriesColor = (metric: KChartMetric, index: number, theme: GrafanaTheme2):
 
 const comparableX = (value: Date | number): number => (value instanceof Date ? value.getTime() : value);
 
-const indexedTooltip = (metric: KChartMetric) => {
-  return (context: KChartSeriesTooltipContext<KChartPanelPoint>) => {
-    const xScale = context.scales.find((scale) => scale.field === '__x')?.scale;
-    const yScale = (
-      context.scales.find((scale) => scale.field === metric.key) ??
-      context.scales.find((scale) => scale.placement === 'left' || scale.placement === 'right')
-    )?.scale;
-    if (!xScale || !yScale || typeof xScale.invert !== 'function' || context.data.length === 0) {
-      return undefined;
-    }
+const indexedTooltip = (metric: KChartMetric, context: KChartSeriesTooltipContext<KChartPanelPoint>) => {
+  const xScale = context.scales.find((scale) => scale.field === '__x')?.scale;
+  const yScale = (
+    context.scales.find((scale) => scale.field === metric.key) ??
+    context.scales.find((scale) => scale.placement === 'left' || scale.placement === 'right')
+  )?.scale;
+  if (!xScale || !yScale || typeof xScale.invert !== 'function' || context.data.length === 0) {
+    return undefined;
+  }
 
-    const pointIndex = getMetricPointIndex(context.data, metric.key) ?? metric.pointIndex;
-    if (!pointIndex || pointIndex.finitePoints.length === 0) {
-      return undefined;
-    }
+  const pointIndex = getMetricPointIndex(context.data, metric.key) ?? metric.pointIndex;
+  if (!pointIndex || pointIndex.finitePoints.length === 0) {
+    return undefined;
+  }
 
-    const inverted = xScale.invert(context.mouseX) as Date | number;
-    const target = comparableX(inverted);
-    const nearest = findNearestMetricPoint(
-      pointIndex,
-      metric.key,
-      target,
-      context.mouseX,
-      context.mouseY,
-      xScale,
-      yScale
-    );
+  const inverted = xScale.invert(context.mouseX) as Date | number;
+  const target = comparableX(inverted);
+  const nearest = findNearestMetricPoint(
+    pointIndex,
+    metric.key,
+    target,
+    context.mouseX,
+    context.mouseY,
+    xScale,
+    yScale
+  );
 
-    return nearest
-      ? {
-          ...nearest,
-          color: context.color,
-        }
-      : undefined;
-  };
+  return nearest
+    ? {
+        ...nearest,
+        color: context.color,
+      }
+    : undefined;
 };
 
 const resolveSeriesStyleKey = (model: KChartDataModel, options: KChartPanelOptions, theme: GrafanaTheme2): string => {
@@ -290,6 +289,9 @@ const resolveSeriesStyleKey = (model: KChartDataModel, options: KChartPanelOptio
 };
 
 type TooltipTargetHandler = (metric: KChartMetric, data: KChartPanelPoint) => void;
+type TooltipContext = { model: KChartDataModel; options: KChartPanelOptions; timeZone: TimeZone };
+const metricIdentity = ({ key, fieldName, displayName, sourceIdentity }: KChartMetric) =>
+  [key, fieldName, displayName, sourceIdentity] as const;
 
 const createMetricSeries = (
   metric: KChartMetric,
@@ -355,17 +357,14 @@ const createMetricSeries = (
     });
   }
 
-  return {
-    ...series,
-    tooltip: indexedTooltip(metric),
-  };
+  return series;
 };
 
 const createChartSeries = (
   model: KChartDataModel,
   options: KChartPanelOptions,
   theme: GrafanaTheme2,
-  timeZone: TimeZone,
+  getTooltipContext: () => TooltipContext,
   onTooltipTarget: TooltipTargetHandler
 ): Array<KChartSeries<KChartPanelPoint>> => {
   const chartType = options.chartType ?? 'line';
@@ -398,6 +397,7 @@ const createChartSeries = (
           const metricIndex = segments.findIndex((segment) =>
             hit.html?.startsWith(`<strong>${segment.label}</strong>`)
           );
+          const { model, options, timeZone } = getTooltipContext();
           const metric = model.metrics[metricIndex];
           if (!metric) {
             return hit;
@@ -424,15 +424,21 @@ const createChartSeries = (
     if (!metrics) {
       return [];
     }
+    const {
+      open: { key: openKey },
+      high: { key: highKey },
+      low: { key: lowKey },
+      close: { key: closeKey },
+    } = metrics;
 
     const candlestick = createCanvasCandlestickSeries<KChartPanelPoint>({
       selector: 'kchart-grafana-candlestick',
       displayName: 'OHLC',
       xField: '__x',
-      openField: metrics.open.key,
-      highField: metrics.high.key,
-      lowField: metrics.low.key,
-      closeField: metrics.close.key,
+      openField: openKey,
+      highField: highKey,
+      lowField: lowKey,
+      closeField: closeKey,
       colorMode: 'open-close',
       upColor: theme.visualization.getColorByName('green'),
       downColor: theme.visualization.getColorByName('red'),
@@ -451,7 +457,12 @@ const createChartSeries = (
           if (!hit) {
             return hit;
           }
-          onTooltipTarget(metrics.close, hit.data);
+          const { model, options, timeZone } = getTooltipContext();
+          const currentMetric = (key: string) => model.metrics.find((metric) => metric.key === key);
+          const close = currentMetric(closeKey);
+          if (close) {
+            onTooltipTarget(close, hit.data);
+          }
           return {
             ...hit,
             html: [
@@ -459,10 +470,10 @@ const createChartSeries = (
               `x: ${escapeHtml(
                 formatXAxisValue(hit.data.__x, options.xAxisFormat ?? 'auto', model.xField, timeZone, model.xType)
               )}`,
-              `open: ${escapeHtml(formatConfiguredValue(metrics.open, hit.data[metrics.open.key]))}`,
-              `high: ${escapeHtml(formatConfiguredValue(metrics.high, hit.data[metrics.high.key]))}`,
-              `low: ${escapeHtml(formatConfiguredValue(metrics.low, hit.data[metrics.low.key]))}`,
-              `close: ${escapeHtml(formatConfiguredValue(metrics.close, hit.data[metrics.close.key]))}`,
+              `open: ${escapeHtml(formatConfiguredValue(currentMetric(openKey), hit.data[openKey]))}`,
+              `high: ${escapeHtml(formatConfiguredValue(currentMetric(highKey), hit.data[highKey]))}`,
+              `low: ${escapeHtml(formatConfiguredValue(currentMetric(lowKey), hit.data[lowKey]))}`,
+              `close: ${escapeHtml(formatConfiguredValue(close, hit.data[closeKey]))}`,
             ].join('<br/>'),
           };
         },
@@ -470,7 +481,16 @@ const createChartSeries = (
     ];
   }
 
-  return model.metrics.map((metric, index) => createMetricSeries(metric, index, options, theme));
+  return model.metrics.map((metric, index) => {
+    const { key } = metric;
+    return {
+      ...createMetricSeries(metric, index, options, theme),
+      tooltip: (context) => {
+        const currentMetric = getTooltipContext().model.metrics[index];
+        return currentMetric?.key === key ? indexedTooltip(currentMetric, context) : undefined;
+      },
+    };
+  });
 };
 
 const escapeHtml = (value: unknown): string =>
@@ -576,6 +596,9 @@ const KChartPanelContent: React.FC<Props> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<KChartController<KChartPanelPoint> | null>(null);
   const renderedDataRef = useRef<KChartPanelPoint[] | null>(null);
+  const renderedAxesKeyRef = useRef<string>();
+  const renderedSeriesIdentitiesRef = useRef(new Map<string, string>());
+  const hiddenSeriesRef = useRef(new Set<string>());
   const renderedSeriesStyleKeyRef = useRef<string>();
   const activeRendererRef = useRef(options.renderer);
   const recoveringRef = useRef(false);
@@ -645,37 +668,94 @@ const KChartPanelContent: React.FC<Props> = ({
     () => resolveDataLinks(model.metrics, dataLinkTarget),
     [dataLinkTarget, model.metrics]
   );
-  const renderContextRef = useRef({
+  const metricIdentities = model.metrics.map(metricIdentity);
+  const ohlcIdentities = candlestickMetrics ? Object.values(candlestickMetrics).map(metricIdentity) : undefined;
+  const domainMetrics = useMemo(
+    () =>
+      candlestickMetrics
+        ? [candlestickMetrics.open, candlestickMetrics.high, candlestickMetrics.low, candlestickMetrics.close]
+        : renderModel.metrics,
+    [candlestickMetrics, renderModel.metrics]
+  );
+  const showThresholds = options.showThresholds !== false;
+  const thresholdGuides = useMemo(
+    () => (showThresholds ? resolveThresholdGuideLines(renderModel, domainMetrics, theme) : []),
+    [domainMetrics, renderModel, showThresholds, theme]
+  );
+  const thresholdGuideLines = useMemo(
+    () => fitGuideLinesToChartWidth(thresholdGuides, width),
+    [thresholdGuides, width]
+  );
+  const { margin, axes } = useMemo(() => {
+    const left = resolveChartLeftMargin(options.yAxisTitle, thresholdGuideLines, width);
+    return {
+      margin: {
+        top: options.showLegend ? 54 : 20,
+        right: 24,
+        bottom: options.xAxisTitle?.trim() ? 64 : 48,
+        left,
+      },
+      axes:
+        !chartError && renderModel.hasFiniteData && domainMetrics.length
+          ? createAxes(renderModel, domainMetrics, chartType, width, height, timeRange, timeZone, options, left)
+          : [],
+    };
+  }, [
+    chartError,
+    chartType,
+    domainMetrics,
+    height,
+    options,
+    renderModel,
+    thresholdGuideLines,
+    timeRange,
+    timeZone,
+    width,
+  ]);
+  // Axis geometry and formatting options can change independently of the data.
+  // The callbacks read the latest display processors without relying on their identity.
+  const axesKey = JSON.stringify([
+    axes,
+    options.xAxisFormat ?? 'auto',
+    timeZone,
+    model.xField?.unit,
+    model.xField?.decimals,
+    domainMetrics[0]?.unit,
+    domainMetrics[0]?.decimals,
+  ]);
+  const renderContext = {
     model: renderModel,
     options,
     theme,
     width,
     height,
-    timeRange,
     timeZone,
     onChangeTimeRange,
-  });
+    margin,
+    thresholdGuideLines,
+    axes,
+    axesKey,
+    metricIdentities,
+    ohlcIdentities,
+  };
+  const renderContextRef = useRef(renderContext);
+  const failedContextRef = useRef<typeof renderContext>();
+  const readRenderContext = useCallback(() => renderContextRef.current, []);
+  const readAxes = useCallback(() => {
+    const axes = renderContextRef.current.axes;
+    return axes.map((axis, index) => ({
+      ...axis,
+      tickFormat: (value: unknown) => renderContextRef.current.axes[index]?.tickFormat?.(value) ?? String(value),
+    }));
+  }, []);
   const renderedSizeRef = useRef({ width, height });
-  const xTickCount = Math.max(2, Math.floor(width / 110));
-  const yTickCount = Math.max(2, Math.floor(height / 70));
-  const timeRangeFrom = timeRange.from.valueOf();
-  const timeRangeTo = timeRange.to.valueOf();
   const seriesStyleKey = useMemo(
     () => resolveSeriesStyleKey(renderModel, options, theme),
     [options, renderModel, theme]
   );
 
   useLayoutEffect(() => {
-    renderContextRef.current = {
-      model: renderModel,
-      options,
-      theme,
-      width,
-      height,
-      timeRange,
-      timeZone,
-      onChangeTimeRange,
-    };
+    renderContextRef.current = renderContext;
   });
 
   useLayoutEffect(() => {
@@ -685,84 +765,48 @@ const KChartPanelContent: React.FC<Props> = ({
     }
   }, [rendererSelectionKey]);
 
-  const structureKey = useMemo(
-    () =>
-      JSON.stringify({
-        chartType,
-        renderer: options.renderer,
-        curve: options.curve,
-        lineWidth: options.lineWidth,
-        downsample: options.downsample,
-        downsampleStrategy: options.downsampleStrategy,
-        downsamplePointsPerPixel: options.downsamplePointsPerPixel,
-        showLegend: options.showLegend,
-        showGrid: options.showGrid,
-        showTooltip: options.showTooltip,
-        enableTimeRangeZoom: options.enableTimeRangeZoom,
-        animation: options.animation,
-        openField: options.openField,
-        highField: options.highField,
-        lowField: options.lowField,
-        closeField: options.closeField,
-        xAxisTitle: options.xAxisTitle,
-        yAxisTitle: options.yAxisTitle,
-        xAxisFormat: options.xAxisFormat,
-        showThresholds: options.showThresholds,
-        xType: model.xType,
-        hasFiniteData: model.hasFiniteData,
-        xField: model.xField,
-        metrics: model.metrics,
-        theme: theme.isDark,
-        xTickCount,
-        yTickCount,
-        timeRangeFrom,
-        timeRangeTo,
-        timeZone,
-        layoutWidth: width,
-        retryGeneration,
-      }),
-    [
-      chartType,
-      model.metrics,
-      model.hasFiniteData,
-      model.xField,
-      model.xType,
-      options.animation,
-      options.closeField,
-      options.curve,
-      options.downsample,
-      options.downsamplePointsPerPixel,
-      options.downsampleStrategy,
-      options.highField,
-      options.lineWidth,
-      options.lowField,
-      options.openField,
-      options.renderer,
-      options.showGrid,
-      options.showLegend,
-      options.showThresholds,
-      options.showTooltip,
-      options.enableTimeRangeZoom,
-      options.xAxisFormat,
-      options.xAxisTitle,
-      options.yAxisTitle,
-      theme.isDark,
-      timeZone,
-      xTickCount,
-      yTickCount,
-      width,
-      timeRangeFrom,
-      timeRangeTo,
-      retryGeneration,
-    ]
-  );
-
+  const structureKey = JSON.stringify({
+    chartType,
+    // Chart types can force a renderer. Fallback/Retry changes are tracked by retryGeneration.
+    renderer: rendererForChartType(chartType, options.renderer),
+    curve: options.curve,
+    lineWidth: options.lineWidth,
+    downsample: options.downsample,
+    downsampleStrategy: options.downsampleStrategy,
+    downsamplePointsPerPixel: options.downsamplePointsPerPixel,
+    showLegend: options.showLegend,
+    showGrid: options.showGrid,
+    showTooltip: options.showTooltip,
+    enableTimeRangeZoom: options.enableTimeRangeZoom,
+    animation: options.animation,
+    ohlc: chartType === 'candlestick' ? candlestickMapping(options) : undefined,
+    ohlcIdentities,
+    xType: model.xType,
+    hasFiniteData: model.hasFiniteData,
+    metrics: metricIdentities,
+    theme: theme.isDark,
+    retryGeneration,
+    // The public controller cannot update margins or guide lines. Key on the
+    // resolved layout, not width or title text, so ordinary resizes stay in place.
+    margin,
+    showThresholds,
+    thresholdGuideLines,
+  });
   const destroyCurrentController = useCallback(() => {
     const controller = controllerRef.current;
     controllerRef.current = null;
     if (controller) {
       try {
-        controller.destroy();
+        try {
+          const identities = renderedSeriesIdentitiesRef.current;
+          hiddenSeriesRef.current = new Set(
+            Array.from(controller.getState().hiddenSeries, (selector) => identities.get(selector)).filter(
+              (identity): identity is string => identity !== undefined
+            )
+          );
+        } finally {
+          controller.destroy();
+        }
       } catch (error) {
         logRuntimeError('render', activeRendererRef.current, error);
       }
@@ -776,6 +820,7 @@ const KChartPanelContent: React.FC<Props> = ({
         return;
       }
       recoveringRef.current = true;
+      failedContextRef.current = renderContextRef.current;
       const failedRenderer = activeRendererRef.current;
       destroyCurrentController();
       logRuntimeError(phase, failedRenderer, error);
@@ -797,6 +842,7 @@ const KChartPanelContent: React.FC<Props> = ({
 
   const retryRender = useCallback(() => {
     recoveringRef.current = false;
+    failedContextRef.current = undefined;
     rendererOverrideRef.current = undefined;
     setRuntimeIssue(undefined);
     setFallbackNotice(undefined);
@@ -819,18 +865,6 @@ const KChartPanelContent: React.FC<Props> = ({
     }
 
     const contextChartType = context.options.chartType ?? 'line';
-    const contextCandlestickMetrics =
-      contextChartType === 'candlestick'
-        ? resolveCandlestickMetrics(context.model.metrics, candlestickMapping(context.options))
-        : undefined;
-    const contextDomainMetrics = contextCandlestickMetrics
-      ? [
-          contextCandlestickMetrics.open,
-          contextCandlestickMetrics.high,
-          contextCandlestickMetrics.low,
-          contextCandlestickMetrics.close,
-        ]
-      : context.model.metrics;
     const requestedRenderer = rendererOverrideRef.current ?? context.options.renderer;
     container.replaceChildren();
 
@@ -845,37 +879,24 @@ const KChartPanelContent: React.FC<Props> = ({
             context.model,
             renderOptions,
             context.theme,
-            context.timeZone,
+            readRenderContext,
             handleTooltipTarget
           );
-          const resolvedThresholdGuideLines =
-            renderOptions.showThresholds === false
-              ? []
-              : resolveThresholdGuideLines(context.model, contextDomainMetrics, context.theme);
-          const thresholdGuideLines = fitGuideLinesToChartWidth(resolvedThresholdGuideLines, context.width);
-          const leftMargin = resolveChartLeftMargin(renderOptions.yAxisTitle, thresholdGuideLines, context.width);
+          const seriesIdentities = new Map(
+            series.map(({ selector }, index) => {
+              const metrics =
+                context.ohlcIdentities ??
+                (contextChartType === 'column' ? context.metricIdentities : context.metricIdentities[index]);
+              return [selector, JSON.stringify([contextChartType, metrics])];
+            })
+          );
           const chart = createKChart<KChartPanelPoint>({
             selector: container,
             data: context.model.data,
             width: context.width,
             height: context.height,
-            margin: {
-              top: renderOptions.showLegend ? 54 : 20,
-              right: 24,
-              bottom: renderOptions.xAxisTitle?.trim() ? 64 : 48,
-              left: leftMargin,
-            },
-            axes: createAxes(
-              context.model,
-              contextDomainMetrics,
-              contextChartType,
-              context.width,
-              context.height,
-              context.timeRange,
-              context.timeZone,
-              renderOptions,
-              leftMargin
-            ),
+            margin: context.margin,
+            axes: readAxes(),
             series,
             grid: {
               visible: renderOptions.showGrid,
@@ -890,30 +911,24 @@ const KChartPanelContent: React.FC<Props> = ({
             tooltip: {
               visible: renderOptions.showTooltip,
               formatter: ({ data, series: tooltipSeries, x, y, color }) => {
+                const { model, options, timeZone } = readRenderContext();
                 const selectorMatch = /^kchart-grafana-series-(\d+)$/.exec(tooltipSeries.selector);
                 const metric = selectorMatch
-                  ? context.model.metrics[Number(selectorMatch[1])]
-                  : (context.model.metrics.find((item) => item.displayName === tooltipSeries.displayName) ??
-                    context.model.metrics[0]);
+                  ? model.metrics[Number(selectorMatch[1])]
+                  : (model.metrics.find((item) => item.displayName === tooltipSeries.displayName) ?? model.metrics[0]);
                 if (metric) {
                   handleTooltipTarget(metric, data);
                 }
                 return `<strong style="color:${escapeHtml(color)}">${escapeHtml(
                   tooltipSeries.displayName ?? tooltipSeries.selector
                 )}</strong><br/>x: ${escapeHtml(
-                  formatXAxisValue(
-                    x,
-                    renderOptions.xAxisFormat ?? 'auto',
-                    context.model.xField,
-                    context.timeZone,
-                    context.model.xType
-                  )
+                  formatXAxisValue(x, options.xAxisFormat ?? 'auto', model.xField, timeZone, model.xType)
                 )}<br/>y: ${escapeHtml(formatConfiguredValue(metric, y))}`;
               },
             },
             guideLines: {
               visible: renderOptions.showThresholds !== false,
-              y: thresholdGuideLines,
+              y: context.thresholdGuideLines,
             },
             zoom:
               renderOptions.enableTimeRangeZoom && context.model.xType === 'time'
@@ -924,7 +939,7 @@ const KChartPanelContent: React.FC<Props> = ({
                     onZoom: ({ xDomain }) => {
                       const selectedRange = timeRangeFromDomain(xDomain);
                       if (selectedRange) {
-                        context.onChangeTimeRange(selectedRange);
+                        readRenderContext().onChangeTimeRange(selectedRange);
                       }
                     },
                   }
@@ -937,7 +952,7 @@ const KChartPanelContent: React.FC<Props> = ({
             if (renderer === 'webgl') {
               assertWebglRenderSurface(container);
             }
-            return controller;
+            return { controller, seriesIdentities };
           } catch (error) {
             try {
               chart.destroy();
@@ -951,6 +966,7 @@ const KChartPanelContent: React.FC<Props> = ({
       );
     } catch (error) {
       container.replaceChildren();
+      failedContextRef.current = context;
       logRuntimeError('render', requestedRenderer, error);
       publishState(() => {
         setRuntimeIssue({ phase: 'render', message: runtimeIssueMessage('render') });
@@ -961,10 +977,19 @@ const KChartPanelContent: React.FC<Props> = ({
       };
     }
 
-    const controller = renderAttempt.value;
+    const { controller, seriesIdentities } = renderAttempt.value;
+    const currentIdentities = new Set(seriesIdentities.values());
+    // KChart 1.28 has no public way to apply this snapshot to a new controller.
+    // Keep only matching series identities and leave the new legend unmodified.
+    for (const identity of hiddenSeriesRef.current) {
+      if (!currentIdentities.has(identity)) {
+        hiddenSeriesRef.current.delete(identity);
+      }
+    }
     const rendererWasOverridden = requestedRenderer !== context.options.renderer;
     activeRendererRef.current = renderAttempt.activeRenderer;
     recoveringRef.current = false;
+    failedContextRef.current = undefined;
     rendererOverrideRef.current =
       renderAttempt.didFallback || rendererWasOverridden ? renderAttempt.activeRenderer : undefined;
     publishState(() => {
@@ -985,84 +1010,111 @@ const KChartPanelContent: React.FC<Props> = ({
     }
 
     controllerRef.current = controller;
+    renderedSeriesIdentitiesRef.current = seriesIdentities;
     renderedDataRef.current = context.model.data;
+    renderedAxesKeyRef.current = context.axesKey;
     renderedSeriesStyleKeyRef.current = resolveSeriesStyleKey(context.model, context.options, context.theme);
     renderedSizeRef.current = { width: context.width, height: context.height };
-    const webglCanvases =
-      renderAttempt.activeRenderer === 'webgl'
-        ? Array.from(container.querySelectorAll<HTMLCanvasElement>('canvas[class*="kchart-webgl-canvas"]'))
-        : [];
     const handleWebglContextLost = (event: Event) => {
+      if (
+        !(event.target instanceof HTMLCanvasElement) ||
+        !event.target.matches('canvas[class*="kchart-webgl-canvas"]')
+      ) {
+        return;
+      }
       event.preventDefault();
       recoverFromLifecycleFailure('render', new Error('WebGL context was lost.'));
     };
-    for (const canvas of webglCanvases) {
-      canvas.addEventListener('webglcontextlost', handleWebglContextLost);
+    // A legend toggle can replace a series canvas. Capture loss events on the
+    // container so the listener covers both the original and replacement nodes.
+    if (renderAttempt.activeRenderer === 'webgl') {
+      container.addEventListener('webglcontextlost', handleWebglContextLost, true);
     }
 
     return () => {
       effectActive = false;
-      for (const canvas of webglCanvases) {
-        canvas.removeEventListener('webglcontextlost', handleWebglContextLost);
-      }
+      container.removeEventListener('webglcontextlost', handleWebglContextLost, true);
       if (controllerRef.current === controller) {
-        controllerRef.current = null;
-        try {
-          controller.destroy();
-        } catch (error) {
-          logRuntimeError('render', renderAttempt.activeRenderer, error);
-        }
+        destroyCurrentController();
       }
     };
-  }, [chartError, handleTooltipTarget, recoverFromLifecycleFailure, structureKey]);
+  }, [
+    chartError,
+    destroyCurrentController,
+    handleTooltipTarget,
+    readAxes,
+    readRenderContext,
+    recoverFromLifecycleFailure,
+    structureKey,
+  ]);
 
   useEffect(() => {
     const controller = controllerRef.current;
-    if (!controller || renderedDataRef.current === renderModel.data) {
+    if (!controller) {
+      const failed = failedContextRef.current;
+      // Retry on new inputs, not on the state update that reported the failure.
+      if (
+        failed &&
+        !chartError &&
+        renderModel.hasFiniteData &&
+        (failed.model.data !== renderModel.data ||
+          failed.axesKey !== axesKey ||
+          failed.width !== width ||
+          failed.height !== height)
+      ) {
+        failedContextRef.current = undefined;
+        setRetryGeneration((generation) => generation + 1);
+      }
       return;
     }
-    try {
-      controller.updateData(renderModel.data);
-      renderedDataRef.current = renderModel.data;
-    } catch (error) {
-      recoverFromLifecycleFailure('update', error);
-    }
-  }, [recoverFromLifecycleFailure, renderModel.data]);
 
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller || renderedSeriesStyleKeyRef.current === seriesStyleKey) {
-      return;
-    }
-    const context = renderContextRef.current;
+    let phase: KChartRenderPhase = 'resize';
     try {
-      controller.updateSeries(
-        createChartSeries(
-          context.model,
-          { ...context.options, renderer: activeRendererRef.current },
-          context.theme,
-          context.timeZone,
-          handleTooltipTarget
-        )
-      );
-      renderedSeriesStyleKeyRef.current = seriesStyleKey;
-    } catch (error) {
-      recoverFromLifecycleFailure('update', error);
-    }
-  }, [handleTooltipTarget, recoverFromLifecycleFailure, seriesStyleKey]);
+      if (renderedSizeRef.current.width !== width || renderedSizeRef.current.height !== height) {
+        controller.resize({ width, height });
+        renderedSizeRef.current = { width, height };
+      }
 
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller || (renderedSizeRef.current.width === width && renderedSizeRef.current.height === height)) {
-      return;
-    }
-    try {
-      controller.resize({ width, height });
-      renderedSizeRef.current = { width, height };
+      phase = 'update';
+      if (renderedAxesKeyRef.current !== axesKey) {
+        controller.updateAxes(readAxes());
+        renderedAxesKeyRef.current = axesKey;
+      }
+      if (renderedSeriesStyleKeyRef.current !== seriesStyleKey) {
+        const context = readRenderContext();
+        controller.updateSeries(
+          createChartSeries(
+            context.model,
+            { ...context.options, renderer: activeRendererRef.current },
+            context.theme,
+            readRenderContext,
+            handleTooltipTarget
+          )
+        );
+        renderedSeriesStyleKeyRef.current = seriesStyleKey;
+      }
+      // KChart's preceding operations render immediately. Update data last so
+      // they do not cancel this refresh's series animation.
+      if (renderedDataRef.current !== renderModel.data) {
+        controller.updateData(renderModel.data);
+        renderedDataRef.current = renderModel.data;
+      }
     } catch (error) {
-      recoverFromLifecycleFailure('resize', error);
+      recoverFromLifecycleFailure(phase, error);
     }
-  }, [height, recoverFromLifecycleFailure, width]);
+  }, [
+    axesKey,
+    chartError,
+    handleTooltipTarget,
+    height,
+    readAxes,
+    readRenderContext,
+    recoverFromLifecycleFailure,
+    renderModel.data,
+    renderModel.hasFiniteData,
+    seriesStyleKey,
+    width,
+  ]);
 
   const waitingForInitialData =
     data.series.length === 0 &&

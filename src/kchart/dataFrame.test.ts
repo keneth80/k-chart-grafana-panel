@@ -435,6 +435,26 @@ describe('buildKChartDataModel', () => {
     ]);
   });
 
+  it('distinguishes grouping fields that produce the same category label', () => {
+    const frame = toDataFrame({
+      refId: 'A',
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1000] },
+        { name: 'Host', type: FieldType.string, values: ['Shared'] },
+        { name: 'Cluster', type: FieldType.string, values: ['Shared'] },
+        { name: 'Value', type: FieldType.number, values: [10] },
+      ],
+    });
+    const deriveMetric = (seriesField: string) =>
+      buildKChartDataModel([frame], 'skip', { xField: 'Time', yField: 'Value', seriesField }).metrics[0];
+    const host = deriveMetric('Host');
+    const cluster = deriveMetric('Cluster');
+
+    expect(host.key).toBe(cluster.key);
+    expect(host.displayName).toBe(cluster.displayName);
+    expect(host.sourceIdentity).not.toBe(cluster.sourceIdentity);
+  });
+
   it('keeps each long-format category linked to its original source row', () => {
     const frame = toDataFrame({
       fields: [
