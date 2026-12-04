@@ -7,6 +7,7 @@
 - Document Grafana catalog and CLI installation separately from local development.
 - Align the catalog README with the panel's downsampling, axis, and Data Link options.
 - Match Column tooltips and Data Links for duplicate display names and escaped labels.
+- Remove the unused direct Grafana i18n dependency and migrate lint tooling to unified ESLint Stylistic.
 
 ## 1.0.9 (2026-11-24)
 
