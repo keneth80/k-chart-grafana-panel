@@ -6,6 +6,7 @@
 - Update axes and resize in place for relative-time dashboard refreshes and panel resizing, except when fixed margins or threshold guides must change.
 - Document Grafana catalog and CLI installation separately from local development.
 - Align the catalog README with the panel's downsampling, axis, and Data Link options.
+- Match Column tooltips and Data Links for duplicate display names and escaped labels.
 
 ## 1.0.9 (2026-11-24)
 

@@ -14,11 +14,16 @@ import {
   type PanelProps,
 } from '@grafana/data';
 import type { DataLinksContextMenuProps } from '@grafana/ui';
-import type { KChartState } from '@keneth80/k-chart/core/contracts';
+import type {
+  KChartSeriesTooltipContext,
+  KChartSeriesTooltipResult,
+  KChartState,
+} from '@keneth80/k-chart/core/contracts';
 import { createKChart } from '@keneth80/k-chart/core/create-kchart';
 import { createCanvasCandlestickSeries } from '@keneth80/k-chart/series/canvas-candlestick';
 import { createCanvasLineSeries } from '@keneth80/k-chart/series/canvas-line';
 import { createAreaSeries } from '@keneth80/k-chart/series/svg-area';
+import * as svgBar from '@keneth80/k-chart/series/svg-bar';
 import { createLineSeries } from '@keneth80/k-chart/series/svg-line';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { KChartPanelPoint } from '../kchart/dataFrame';
@@ -37,9 +42,6 @@ jest.mock('@keneth80/k-chart/series/canvas-point', () => ({
 }));
 jest.mock('@keneth80/k-chart/series/svg-area', () => ({
   createAreaSeries: jest.fn((options: object) => options),
-}));
-jest.mock('@keneth80/k-chart/series/svg-bar', () => ({
-  createGroupedColumnSeries: jest.fn((options: object) => options),
 }));
 jest.mock('@keneth80/k-chart/series/svg-line', () => ({
   createLineSeries: jest.fn((options: object) => options),
@@ -408,6 +410,109 @@ describe('KChartPanel controller lifecycle', () => {
       expect(config.data[1]).toMatchObject({ __metric_0: refresh === 'data' ? 40 : 20 });
       expect(screen.getByTestId('kchart-panel')).toHaveAttribute('data-renderer', 'svg');
       expect(screen.queryByTestId('kchart-runtime-error')).not.toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    { segmentIndex: 0, labelMode: 'raw' },
+    { segmentIndex: 1, labelMode: 'raw' },
+    { segmentIndex: 2, labelMode: 'raw' },
+    { segmentIndex: 1, labelMode: 'escaped' },
+    { segmentIndex: 2, labelMode: 'unknown' },
+  ])(
+    'handles grouped column $segmentIndex when the renderer label is $labelMode',
+    async ({ segmentIndex, labelMode }) => {
+      if (labelMode !== 'raw') {
+        const createGroupedColumnSeries = svgBar.createGroupedColumnSeries;
+        const entities: Record<string, string> = {
+          '&': '&amp;',
+          '<': '&lt;',
+          '>': '&gt;',
+          '"': '&quot;',
+          "'": '&#039;',
+        };
+        jest.spyOn(svgBar, 'createGroupedColumnSeries').mockImplementationOnce((configuration) =>
+          createGroupedColumnSeries({
+            ...configuration,
+            segments: configuration.segments.map((segment, index) => ({
+              ...segment,
+              label:
+                labelMode === 'escaped'
+                  ? segment.label?.replace(/[&<>"']/g, (char) => entities[char])
+                  : index === segmentIndex
+                    ? '<img src=x>'
+                    : segment.label,
+            })),
+          })
+        );
+      }
+
+      const props = panelProps();
+      const duplicateName = `Reads <img src=x> & "writes" 'total' &lt;literal&gt;`;
+      // This name starts with the full HTML prefix the previous fallback matched for column 0.
+      const displayNames = [duplicateName, duplicateName, `${duplicateName}\u20630</strong><br/>suffix`];
+      const data = panelDataWithFields(
+        displayNames.map((displayName, index) => ({
+          name: `Field ${index}`,
+          values: [10 * (index + 1), 1],
+          config: { displayName, decimals: index, links: [{ title: 'Details', url: `/details/${index}` }] },
+        }))
+      );
+      await renderPanel({ ...props, data, options: { ...props.options, chartType: 'column' } });
+      const [config] = mockCreateKChart.mock.calls[0];
+      const [series] = config.series;
+      const selection = { style: jest.fn().mockReturnThis(), filter: jest.fn().mockReturnThis() };
+      const group = { selectAll: () => selection } as unknown as KChartSeriesTooltipContext['seriesGroup'];
+      const size = { width: 100, height: 100 };
+      const context: KChartSeriesTooltipContext<KChartPanelPoint> = {
+        svg: {} as KChartSeriesTooltipContext['svg'],
+        rootGroup: group,
+        plotGroup: group,
+        seriesGroup: group,
+        overlayGroup: group,
+        getCanvas: jest.fn(),
+        getWebglCanvas: jest.fn(),
+        data: [config.data[0]],
+        scales: [
+          { field: '__x', type: 'time', placement: 'bottom', scale: () => 50 },
+          { field: '__metric_0', type: 'number', placement: 'left', scale: (value: number) => 100 - value },
+        ],
+        size,
+        plotSize: size,
+        margin: { top: 0, right: 0, bottom: 0, left: 0 },
+        color: 'blue',
+        seriesIndex: 0,
+        mouseX: [24, 50, 76][segmentIndex],
+        mouseY: 95,
+      };
+      let hit: KChartSeriesTooltipResult<KChartPanelPoint> | null | undefined;
+      if (labelMode === 'unknown') {
+        await act(async () => {
+          series.tooltip?.({ ...context, mouseX: 24 });
+        });
+        expect(screen.getByRole('link', { name: /Open data link/ })).toHaveAttribute('href', '/details/0');
+      }
+      await act(async () => {
+        hit = series.tooltip?.(context);
+      });
+
+      if (labelMode === 'unknown') {
+        expect(hit).toBeUndefined();
+        expect(screen.queryByTestId('kchart-data-links')).not.toBeInTheDocument();
+        await act(async () => {
+          series.tooltip?.({ ...context, mouseX: 24 });
+        });
+        expect(screen.getByRole('link', { name: /Open data link/ })).toHaveAttribute('href', '/details/0');
+        return;
+      }
+
+      const tooltip = document.createElement('div');
+      tooltip.innerHTML = hit?.html ?? '';
+      expect(tooltip.querySelector('strong')?.textContent).toBe(displayNames[segmentIndex]);
+      expect(tooltip.querySelector('img')).toBeNull();
+      expect(tooltip.textContent).toContain('x: 2026-01-01 00:00:10');
+      expect(tooltip.textContent).toContain(`y: ${(10 * (segmentIndex + 1)).toFixed(segmentIndex)}`);
+      expect(screen.getByRole('link', { name: /Open data link/ })).toHaveAttribute('href', `/details/${segmentIndex}`);
     }
   );
 

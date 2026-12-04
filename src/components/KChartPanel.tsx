@@ -288,7 +288,7 @@ const resolveSeriesStyleKey = (model: KChartDataModel, options: KChartPanelOptio
   return JSON.stringify(model.metrics.map((metric, index) => seriesColor(metric, index, theme)));
 };
 
-type TooltipTargetHandler = (metric: KChartMetric, data: KChartPanelPoint) => void;
+type TooltipTargetHandler = (metric: KChartMetric | undefined, data: KChartPanelPoint) => void;
 type TooltipContext = { model: KChartDataModel; options: KChartPanelOptions; timeZone: TimeZone };
 const metricIdentity = ({ key, fieldName, displayName, sourceIdentity }: KChartMetric) =>
   [key, fieldName, displayName, sourceIdentity] as const;
@@ -372,10 +372,15 @@ const createChartSeries = (
   if (chartType === 'column') {
     const segments = model.metrics.map((metric, index) => ({
       field: metric.key,
-      // The invisible separator keeps duplicate Grafana display names addressable.
-      label: `${metric.displayName}\u2063${index}`,
+      // KChart reports segment identity only in the tooltip HTML. Put the
+      // token first so a display name cannot imitate another segment's prefix.
+      label: `kchart-metric-${index}:${metric.displayName}`,
       color: seriesColor(metric, index, theme),
     }));
+    const tooltipPrefixes = segments.map(({ label }) => [
+      `<strong>${label}</strong>`,
+      `<strong>${escapeHtml(label)}</strong>`,
+    ]);
     const grouped = createGroupedColumnSeries<KChartPanelPoint>({
       selector: 'kchart-grafana-columns',
       displayName: 'Values',
@@ -394,13 +399,14 @@ const createChartSeries = (
           if (!hit) {
             return hit;
           }
-          const metricIndex = segments.findIndex((segment) =>
-            hit.html?.startsWith(`<strong>${segment.label}</strong>`)
+          const metricIndex = tooltipPrefixes.findIndex((prefixes) =>
+            prefixes.some((prefix) => hit.html?.startsWith(prefix))
           );
           const { model, options, timeZone } = getTooltipContext();
           const metric = model.metrics[metricIndex];
           if (!metric) {
-            return hit;
+            onTooltipTarget(undefined, hit.data);
+            return undefined;
           }
           onTooltipTarget(metric, hit.data);
           return {
@@ -652,7 +658,7 @@ const KChartPanelContent: React.FC<Props> = ({
     model.error ?? (chartType === 'candlestick' && !candlestickMetrics ? candlestickFieldError : undefined);
   const axisWarning = sharedYAxisWarning(model.metrics);
   const handleTooltipTarget = useCallback<TooltipTargetHandler>((metric, point) => {
-    if (!metric.getLinks) {
+    if (!metric?.getLinks) {
       activeDataLinkKeyRef.current = undefined;
       setDataLinkTarget(undefined);
       return;
