@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 (2026-12-05)
 
 - Retain the space needed by threshold labels during data refreshes to avoid recreating charts when the labels get shorter.
 
