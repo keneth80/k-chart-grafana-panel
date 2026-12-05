@@ -96,6 +96,11 @@ describe('KChart panel layout', () => {
     expect(resolveChartLeftMargin(undefined, [{ value: 115, label: 'Open ≥ 115.0' }], 400)).toBe(114);
   });
 
+  it('clamps retained label space to the maximum left margin', () => {
+    expect(resolveChartLeftMargin(undefined, [], 400, 120)).toBe(120);
+    expect(resolveChartLeftMargin(undefined, [], 140, 120)).toBe(76);
+  });
+
   it('keeps a usable plot area for very narrow panels and wide labels', () => {
     const guides = [{ value: 115, label: '대한민국 Wide Threshold ≥ 115.0' }];
     const fitted = fitGuideLinesToChartWidth(guides, 140);

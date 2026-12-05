@@ -716,8 +716,36 @@ const KChartPanelContent: React.FC<Props> = ({
     [showThresholds, thresholdGuideLines]
   );
   const guideLinesKey = useMemo(() => JSON.stringify(guideLines), [guideLines]);
+  // Remember space for longer labels across refreshes, not across layout edits.
+  // Key on threshold definitions rather than values calculated from each response.
+  const leftMarginKey = JSON.stringify([
+    width,
+    options.yAxisTitle,
+    showThresholds,
+    chartType,
+    metricIdentities,
+    ohlcIdentities,
+    showThresholds
+      ? domainMetrics.map(
+          ({ thresholds }) =>
+            thresholds && [thresholds.mode, thresholds.steps.map(({ color, value }) => [color, value])]
+        )
+      : [],
+  ]);
+  const [leftMarginHistory, setLeftMarginHistory] = useState(() => ({
+    key: leftMarginKey,
+    left: resolveChartLeftMargin(options.yAxisTitle, thresholdGuideLines, width),
+  }));
+  const left = resolveChartLeftMargin(
+    options.yAxisTitle,
+    thresholdGuideLines,
+    width,
+    leftMarginHistory.key === leftMarginKey ? leftMarginHistory.left : undefined
+  );
+  if (leftMarginHistory.key !== leftMarginKey || left > leftMarginHistory.left) {
+    setLeftMarginHistory({ key: leftMarginKey, left });
+  }
   const { margin, axes } = useMemo(() => {
-    const left = resolveChartLeftMargin(options.yAxisTitle, thresholdGuideLines, width);
     return {
       margin: {
         top: options.showLegend ? 54 : 20,
@@ -730,18 +758,7 @@ const KChartPanelContent: React.FC<Props> = ({
           ? createAxes(renderModel, domainMetrics, chartType, width, height, timeRange, timeZone, options, left)
           : [],
     };
-  }, [
-    chartError,
-    chartType,
-    domainMetrics,
-    height,
-    options,
-    renderModel,
-    thresholdGuideLines,
-    timeRange,
-    timeZone,
-    width,
-  ]);
+  }, [chartError, chartType, domainMetrics, height, left, options, renderModel, timeRange, timeZone, width]);
   // Axis geometry and formatting options can change independently of the data.
   // The callbacks read the latest display processors without relying on their identity.
   const axesKey = JSON.stringify([

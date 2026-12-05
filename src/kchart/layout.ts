@@ -192,7 +192,8 @@ export const fitGuideLinesToChartWidth = (
 export const resolveChartLeftMargin = (
   yAxisTitle: string | undefined,
   guideLines: KChartFixedGuideLine[],
-  chartWidth: number
+  chartWidth: number,
+  previousLeftMargin = 0
 ): number => {
   const base = yAxisTitle?.trim() ? TITLED_LEFT_MARGIN : BASE_LEFT_MARGIN;
   const widestLabel = guideLines.reduce(
@@ -200,7 +201,11 @@ export const resolveChartLeftMargin = (
     0
   );
 
-  const requested = Math.max(base, Math.ceil(widestLabel + GUIDE_LABEL_OFFSET + GUIDE_LABEL_EDGE_GAP));
+  const requested = Math.max(
+    previousLeftMargin,
+    base,
+    Math.ceil(widestLabel + GUIDE_LABEL_OFFSET + GUIDE_LABEL_EDGE_GAP)
+  );
   const maximum = maximumLeftMargin(chartWidth);
   return Math.min(requested, maximum);
 };

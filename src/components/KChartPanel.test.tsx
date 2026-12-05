@@ -130,7 +130,13 @@ const ohlcPanelData = () =>
     { name: 'Close', values: [15, 25], config: {} },
   ]);
 
-const percentageThresholdData = (max: number, name = 'Requests', otherMetrics: MetricField[] = []): PanelData => ({
+const percentageThresholdData = (
+  max: number,
+  name = 'Requests',
+  otherMetrics: MetricField[] = [],
+  mode = ThresholdsMode.Percentage,
+  step = 50
+): PanelData => ({
   state: LoadingState.Done,
   timeRange: timeRange(),
   // Supply the effective thresholds on the frame without Grafana's editor registry.
@@ -141,10 +147,10 @@ const percentageThresholdData = (max: number, name = 'Requests', otherMetrics: M
         values: [10, max],
         config: {
           thresholds: {
-            mode: ThresholdsMode.Percentage,
+            mode,
             steps: [
               { color: 'green', value: -Infinity },
-              { color: 'red', value: 50 },
+              { color: 'red', value: step },
             ],
           },
         },
@@ -635,6 +641,126 @@ describe('KChartPanel controller lifecycle', () => {
     await rerender({ data: percentageThresholdData(130) });
     expect(controller.updateGuideLines).toHaveBeenCalledTimes(5);
     expect(controller.updateData).toHaveBeenCalledTimes(6);
+  });
+
+  describe('Percentage guide left margin', () => {
+    // With two series the guide includes the field name, so both labels need more than the base margin.
+    const guideData = (max: number, mode = ThresholdsMode.Percentage, step = 50, secondSeries = 'Errors') =>
+      percentageThresholdData(max, 'Requests', [{ name: secondSeries, values: [2, 4], config: {} }], mode, step);
+
+    it('grows once and keeps the larger margin as refreshed guides alternate between 99 and 100', async () => {
+      const props = panelProps();
+      const options = { ...props.options, showThresholds: true };
+      const rerender = await renderPanel({ ...props, options, data: guideData(188) });
+      const [initial] = mockCreateKChart.mock.calls[0];
+      expect(initial.guideLines).toMatchObject({ y: [{ value: 99, label: 'Requests ≥ 99' }] });
+
+      await rerender({ data: guideData(190) });
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+      const [grown] = mockCreateKChart.mock.calls[1];
+      expect(grown.margin?.left).toBeGreaterThan(initial.margin?.left ?? 0);
+      expect(grown.guideLines).toMatchObject({ y: [{ value: 100, label: 'Requests ≥ 100' }] });
+      const [replaced, live] = controllers;
+      expect(replaced.destroy).toHaveBeenCalledTimes(1);
+
+      for (const max of [188, 190, 188, 190]) {
+        await rerender({ data: guideData(max) });
+      }
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+      expect(live.destroy).not.toHaveBeenCalled();
+      expect(live.render).toHaveBeenCalledTimes(1);
+      expect(live.updateGuideLines).toHaveBeenCalledTimes(4);
+      expect(live.updateData).toHaveBeenCalledTimes(4);
+      for (const [index, value] of [99, 100, 99, 100].entries()) {
+        expect(live.updateGuideLines).toHaveBeenNthCalledWith(index + 1, {
+          visible: true,
+          y: [expect.objectContaining({ value, label: `Requests ≥ ${value}` })],
+        });
+      }
+    });
+
+    it('grows the margin at each new digit bucket during a monotonically increasing refresh', async () => {
+      const props = panelProps();
+      const options = { ...props.options, showThresholds: true };
+      const rerender = await renderPanel({ ...props, options, data: guideData(188) });
+      const [initial] = mockCreateKChart.mock.calls[0];
+      expect(initial.guideLines).toMatchObject({ y: [{ value: 99, label: 'Requests ≥ 99' }] });
+
+      let previousLeft = initial.margin?.left ?? 0;
+      for (const [index, value] of [100, 1000, 10000].entries()) {
+        // The 50% threshold is the midpoint of the data range, whose minimum is 10.
+        await rerender({ data: guideData(2 * value - 10) });
+
+        expect(mockCreateKChart).toHaveBeenCalledTimes(index + 2);
+        const [current] = mockCreateKChart.mock.calls[index + 1];
+        const left = current.margin?.left ?? 0;
+        expect(current.guideLines).toMatchObject({ y: [{ value, label: `Requests ≥ ${value}` }] });
+        expect(left).toBeGreaterThan(previousLeft);
+        previousLeft = left;
+      }
+      expect(controllers.map((controller) => controller.destroy.mock.calls.length)).toEqual([1, 1, 1, 0]);
+    });
+
+    it.each([
+      { setting: 'threshold mode', data: () => guideData(188, ThresholdsMode.Absolute), value: 50 },
+      { setting: 'threshold step', data: () => guideData(188, ThresholdsMode.Percentage, 0), value: 10 },
+      { setting: 'panel width', width: 880, value: 99 },
+      { setting: 'chart type', options: { chartType: 'area' as const }, value: 99 },
+      { setting: 'Y-axis title', options: { yAxisTitle: 'Rate' }, value: 99 },
+      { setting: 'threshold visibility', options: { showThresholds: false } },
+      { setting: 'series identity', data: () => guideData(188, ThresholdsMode.Percentage, 50, 'Failures'), value: 99 },
+    ])('allows the margin to shrink when the $setting changes', async ({ data, options: changes, value, width }) => {
+      const props = panelProps();
+      const options = { ...props.options, showThresholds: true };
+      const shortData = guideData(188);
+      const rerender = await renderPanel({ ...props, options, data: guideData(190) });
+      const [wide] = mockCreateKChart.mock.calls[0];
+
+      await rerender({ data: shortData });
+      const beforeReset = controllers[controllers.length - 1];
+      await rerender({ data: data?.() ?? shortData, options: { ...options, ...changes }, width: width ?? props.width });
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+      expect(beforeReset.destroy).toHaveBeenCalledTimes(1);
+      const [reset] = mockCreateKChart.mock.calls[1];
+      expect(reset.margin?.left).toBeLessThan(wide.margin?.left ?? 0);
+      expect(reset.guideLines).toMatchObject(
+        value === undefined
+          ? { visible: false, y: [] }
+          : { visible: true, y: [{ value, label: `Requests ≥ ${value}` }] }
+      );
+      expect(controllers[1].destroy).not.toHaveBeenCalled();
+    });
+
+    it('caps the left margin and keeps updating compact guide labels in a narrow panel', async () => {
+      const props = panelProps();
+      const options = { ...props.options, showThresholds: true };
+      const rerender = await renderPanel({ ...props, options, data: guideData(190) });
+      const [wide] = mockCreateKChart.mock.calls[0];
+      const width = 126;
+
+      await rerender({ width });
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+      const [narrow] = mockCreateKChart.mock.calls[1];
+      const [, live] = controllers;
+      expect(narrow.margin?.left).toBeLessThan(wide.margin?.left ?? 0);
+      expect(width - (narrow.margin?.left ?? 0) - (narrow.margin?.right ?? 0)).toBe(40);
+      expect(narrow.guideLines).toMatchObject({ y: [{ value: 100, label: '≥100' }] });
+
+      await rerender({ width, data: guideData(188) });
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+      expect(live.destroy).not.toHaveBeenCalled();
+      expect(live.updateGuideLines).toHaveBeenCalledTimes(1);
+      expect(live.updateGuideLines).toHaveBeenCalledWith({
+        visible: true,
+        y: [expect.objectContaining({ value: 99, label: '≥99' })],
+      });
+      expect(live.updateData).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('adds and removes guides without recreating the chart when margins stay the same', async () => {

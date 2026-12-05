@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Retain the space needed by threshold labels during data refreshes to avoid recreating charts when the labels get shorter.
+
 ## 1.1.1 (2026-12-05)
 
 - Update KChart to 1.32.0 for the legend restoration and fixed guide APIs.
