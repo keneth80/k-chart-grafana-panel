@@ -616,6 +616,7 @@ const KChartPanelContent: React.FC<Props> = ({
   const sharedCursorRef = useRef<ReturnType<typeof connectSharedCursor>>();
   const renderedDataRef = useRef<KChartPanelPoint[] | null>(null);
   const renderedAxesKeyRef = useRef<string>();
+  const renderedGuideLinesKeyRef = useRef<string>();
   const renderedSeriesIdentitiesRef = useRef(new Map<string, string>());
   const hiddenSeriesRef = useRef(new Set<string>());
   const renderedSeriesStyleKeyRef = useRef<string>();
@@ -710,6 +711,11 @@ const KChartPanelContent: React.FC<Props> = ({
     () => fitGuideLinesToChartWidth(thresholdGuides, width),
     [thresholdGuides, width]
   );
+  const guideLines = useMemo(
+    () => ({ visible: showThresholds, y: thresholdGuideLines }),
+    [showThresholds, thresholdGuideLines]
+  );
+  const guideLinesKey = useMemo(() => JSON.stringify(guideLines), [guideLines]);
   const { margin, axes } = useMemo(() => {
     const left = resolveChartLeftMargin(options.yAxisTitle, thresholdGuideLines, width);
     return {
@@ -756,7 +762,8 @@ const KChartPanelContent: React.FC<Props> = ({
     timeZone,
     onChangeTimeRange,
     margin,
-    thresholdGuideLines,
+    guideLines,
+    guideLinesKey,
     axes,
     axesKey,
     metricIdentities,
@@ -810,11 +817,9 @@ const KChartPanelContent: React.FC<Props> = ({
     metrics: metricIdentities,
     theme: theme.isDark,
     retryGeneration,
-    // The public controller cannot update margins or guide lines. Key on the
-    // resolved layout, not width or title text, so ordinary resizes stay in place.
+    // Margins are fixed for a controller. Key on their resolved values so
+    // guide and size changes only recreate the chart when its margins change.
     margin,
-    showThresholds,
-    thresholdGuideLines,
   });
   const destroyCurrentController = useCallback(() => {
     sharedCursorRef.current?.dispose();
@@ -908,14 +913,21 @@ const KChartPanelContent: React.FC<Props> = ({
             readRenderContext,
             handleTooltipTarget
           );
+          // Line, Area and Scatter share individual legend entries. Column and
+          // Candlestick each hide an entire group with a different meaning.
+          const legendKind =
+            contextChartType === 'column' || contextChartType === 'candlestick' ? contextChartType : 'individual';
           const seriesIdentities = new Map(
             series.map(({ selector }, index) => {
               const metrics =
                 context.ohlcIdentities ??
                 (contextChartType === 'column' ? context.metricIdentities : context.metricIdentities[index]);
-              return [selector, JSON.stringify([contextChartType, metrics])];
+              return [selector, JSON.stringify([legendKind, metrics])];
             })
           );
+          const hiddenSeries = [...seriesIdentities]
+            .filter(([, identity]) => hiddenSeriesRef.current.has(identity))
+            .map(([selector]) => selector);
           const chart = createKChart<KChartPanelPoint>({
             selector: container,
             data: context.model.data,
@@ -939,6 +951,7 @@ const KChartPanelContent: React.FC<Props> = ({
               visible: renderOptions.showLegend,
               placement: 'top',
               selectable: true,
+              hiddenSeries,
             },
             tooltip: {
               visible: renderOptions.showTooltip,
@@ -961,10 +974,7 @@ const KChartPanelContent: React.FC<Props> = ({
                 )}<br/>y: ${escapeHtml(formatConfiguredValue(metric, y))}`;
               },
             },
-            guideLines: {
-              visible: renderOptions.showThresholds !== false,
-              y: context.thresholdGuideLines,
-            },
+            guideLines: context.guideLines,
             zoom:
               renderOptions.enableTimeRangeZoom && context.model.xType === 'time'
                 ? {
@@ -984,7 +994,8 @@ const KChartPanelContent: React.FC<Props> = ({
           });
           try {
             const controller = chart.render();
-            if (renderer === 'webgl') {
+            // KChart intentionally leaves no canvas when all series start hidden.
+            if (renderer === 'webgl' && hiddenSeries.length < series.length) {
               assertWebglRenderSurface(container);
             }
             return { controller, seriesIdentities };
@@ -1013,14 +1024,6 @@ const KChartPanelContent: React.FC<Props> = ({
     }
 
     const { controller, seriesIdentities } = renderAttempt.value;
-    const currentIdentities = new Set(seriesIdentities.values());
-    // KChart has no public way to apply this snapshot to a new controller.
-    // Keep only matching series identities and leave the new legend unmodified.
-    for (const identity of hiddenSeriesRef.current) {
-      if (!currentIdentities.has(identity)) {
-        hiddenSeriesRef.current.delete(identity);
-      }
-    }
     const rendererWasOverridden = requestedRenderer !== context.options.renderer;
     activeRendererRef.current = renderAttempt.activeRenderer;
     recoveringRef.current = false;
@@ -1048,6 +1051,7 @@ const KChartPanelContent: React.FC<Props> = ({
     renderedSeriesIdentitiesRef.current = seriesIdentities;
     renderedDataRef.current = context.model.data;
     renderedAxesKeyRef.current = context.axesKey;
+    renderedGuideLinesKeyRef.current = context.guideLinesKey;
     renderedSeriesStyleKeyRef.current = resolveSeriesStyleKey(context.model, context.options, context.theme);
     renderedSizeRef.current = { width: context.width, height: context.height };
     const handleWebglContextLost = (event: Event) => {
@@ -1117,6 +1121,7 @@ const KChartPanelContent: React.FC<Props> = ({
         renderModel.hasFiniteData &&
         (failed.model.data !== renderModel.data ||
           failed.axesKey !== axesKey ||
+          failed.guideLinesKey !== guideLinesKey ||
           failed.width !== width ||
           failed.height !== height)
       ) {
@@ -1151,8 +1156,12 @@ const KChartPanelContent: React.FC<Props> = ({
         );
         renderedSeriesStyleKeyRef.current = seriesStyleKey;
       }
-      // KChart's preceding operations render immediately. Update data last so
-      // they do not cancel this refresh's series animation.
+      if (renderedGuideLinesKeyRef.current !== guideLinesKey) {
+        controller.updateGuideLines(readRenderContext().guideLines);
+        renderedGuideLinesKeyRef.current = guideLinesKey;
+      }
+      // Update data after layout and style changes so this refresh's series
+      // animation isn't interrupted by an immediate redraw.
       if (renderedDataRef.current !== renderModel.data) {
         controller.updateData(renderModel.data);
         renderedDataRef.current = renderModel.data;
@@ -1165,6 +1174,7 @@ const KChartPanelContent: React.FC<Props> = ({
     axesKey,
     chartError,
     cursorSyncMode,
+    guideLinesKey,
     handleTooltipTarget,
     height,
     readAxes,

@@ -117,6 +117,35 @@ test('keeps a line hidden when a Grafana refresh changes its threshold color', a
     await expect(requestsPath).toBeVisible();
     await expect(requestsPath).toHaveCSS('stroke', 'rgb(224, 47, 68)');
     await expect(errorsPath).toBeVisible();
+
+    await test.step('restore visibility after renderer and chart type changes', async () => {
+      await requests.click();
+      await expect(requests).toHaveAttribute('aria-pressed', 'false');
+
+      const panelOptions = editor.getCustomOptions('KChart Panel');
+      await panelOptions.getSelect('Renderer').selectOption('Canvas');
+      await expect(chart).toHaveAttribute('data-renderer', 'canvas');
+      expect(await originalSvg.evaluate((node) => node.isConnected)).toBe(false);
+      await expect(requests).toHaveAttribute('aria-pressed', 'false');
+      await expect(errors).toHaveAttribute('aria-pressed', 'true');
+      await expect(chart.locator('canvas')).toHaveCount(1);
+
+      await errors.click();
+      await expect(chart.locator('canvas')).toHaveCount(0);
+      await panelOptions.getSelect('Renderer').selectOption('WebGL');
+      await expect(chart).toHaveAttribute('data-renderer', 'webgl');
+      await expect(requests).toHaveAttribute('aria-pressed', 'false');
+      await expect(errors).toHaveAttribute('aria-pressed', 'false');
+      await expect(chart.locator('canvas')).toHaveCount(0);
+      await errors.click();
+      await expect(chart.locator('canvas.kchart-webgl-canvas-kchart-grafana-series-1')).toHaveCount(1);
+
+      await panelOptions.getSelect('Chart type').selectOption('Area');
+      await expect(chart).toHaveAttribute('data-chart-type', 'area');
+      await expect(requests).toHaveAttribute('aria-pressed', 'false');
+      await expect(requestsPath).toHaveCount(0);
+      await expect(errorsPath).toBeVisible();
+    });
   } finally {
     await request.delete(`/api/dashboards/uid/${uid}`);
   }

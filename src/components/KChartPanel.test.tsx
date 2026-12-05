@@ -9,6 +9,7 @@ import {
   EventBusSrv,
   FieldType,
   LoadingState,
+  ThresholdsMode,
   toDataFrame,
   type FieldConfig,
   type FieldConfigSource,
@@ -16,7 +17,7 @@ import {
   type PanelData,
   type PanelProps,
 } from '@grafana/data';
-import { usePanelContext, type DataLinksContextMenuProps } from '@grafana/ui';
+import { usePanelContext, useTheme2, type DataLinksContextMenuProps } from '@grafana/ui';
 import type {
   KChartSeriesTooltipContext,
   KChartSeriesTooltipResult,
@@ -25,7 +26,6 @@ import type {
 import { createKChart } from '@keneth80/k-chart/core/create-kchart';
 import { createCanvasCandlestickSeries } from '@keneth80/k-chart/series/canvas-candlestick';
 import { createCanvasLineSeries } from '@keneth80/k-chart/series/canvas-line';
-import { createAreaSeries } from '@keneth80/k-chart/series/svg-area';
 import * as svgBar from '@keneth80/k-chart/series/svg-bar';
 import { createLineSeries } from '@keneth80/k-chart/series/svg-line';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
@@ -80,7 +80,7 @@ jest.mock('@grafana/ui', () => ({
   LoadingPlaceholder: () => null,
   usePanelContext: jest.fn(),
   useStyles2: (getStyles: (theme: GrafanaTheme2) => unknown) => getStyles(testTheme),
-  useTheme2: () => testTheme,
+  useTheme2: jest.fn(),
 }));
 
 type Props = PanelProps<KChartPanelOptions>;
@@ -96,20 +96,22 @@ const timeRange = (shift = 0) => {
 const defaultFieldConfig: FieldConfigSource = { defaults: {}, overrides: [] };
 const replaceVariables = (value: string) => value;
 
-const panelDataWithFields = (fields: Array<{ name: string; values: number[]; config: FieldConfig }>): PanelData => ({
+type MetricField = { name: string; values: number[]; config: FieldConfig };
+
+const metricFrame = (fields: MetricField[]) =>
+  toDataFrame({
+    refId: 'A',
+    fields: [
+      { name: 'Time', type: FieldType.time, values: [initialFrom + 10_000, initialFrom + 20_000] },
+      ...fields.map((field) => ({ ...field, type: FieldType.number })),
+    ],
+  });
+
+const panelDataWithFields = (fields: MetricField[]): PanelData => ({
   state: LoadingState.Done,
   timeRange: timeRange(),
   series: applyFieldOverrides({
-    data: [
-      toDataFrame({
-        refId: 'A',
-        fields: [
-          { name: 'Time', type: FieldType.time, values: [initialFrom + 10_000, initialFrom + 20_000] },
-          // Grafana normally supplies the effective field config via its app-level editor registry.
-          ...fields.map((field) => ({ ...field, type: FieldType.number })),
-        ],
-      }),
-    ],
+    data: [metricFrame(fields)],
     fieldConfig: defaultFieldConfig,
     replaceVariables,
     theme: testTheme,
@@ -119,6 +121,38 @@ const panelDataWithFields = (fields: Array<{ name: string; values: number[]; con
 
 const panelData = (values = [10, 20], config: FieldConfig = {}): PanelData =>
   panelDataWithFields([{ name: 'Requests', values, config }]);
+
+const ohlcPanelData = () =>
+  panelDataWithFields([
+    { name: 'Open', values: [10, 20], config: {} },
+    { name: 'High', values: [20, 30], config: {} },
+    { name: 'Low', values: [0, 10], config: {} },
+    { name: 'Close', values: [15, 25], config: {} },
+  ]);
+
+const percentageThresholdData = (max: number, name = 'Requests', otherMetrics: MetricField[] = []): PanelData => ({
+  state: LoadingState.Done,
+  timeRange: timeRange(),
+  // Supply the effective thresholds on the frame without Grafana's editor registry.
+  series: [
+    metricFrame([
+      {
+        name,
+        values: [10, max],
+        config: {
+          thresholds: {
+            mode: ThresholdsMode.Percentage,
+            steps: [
+              { color: 'green', value: -Infinity },
+              { color: 'red', value: 50 },
+            ],
+          },
+        },
+      },
+      ...otherMetrics,
+    ]),
+  ],
+});
 
 const panelProps = (): Props => ({
   id: 1,
@@ -154,23 +188,31 @@ const panelProps = (): Props => ({
 
 const mockCreateKChart = jest.mocked(createKChart<KChartPanelPoint>);
 const mockUsePanelContext = jest.mocked(usePanelContext);
-const makeController = () => {
-  const hiddenSeries = new Set<string>();
+const mockUseTheme2 = jest.mocked(useTheme2);
+const makeController = (initialHiddenSeries: string[] = []) => {
+  const hiddenSeries = new Set(initialHiddenSeries);
   const controller = {
     render: jest.fn(),
     whenRenderComplete: jest.fn(),
     updateData: jest.fn(),
     updateAxes: jest.fn(),
+    updateGuideLines: jest.fn(),
     updateSeries: jest.fn(),
+    setHiddenSeries: jest.fn(),
     resize: jest.fn(),
     showTooltipAtX: jest.fn(() => true),
     hideTooltip: jest.fn(),
     destroy: jest.fn(),
     getState: jest.fn(() => ({ hiddenSeries }) as KChartState<KChartPanelPoint>),
   };
-  for (const method of ['render', 'updateData', 'updateAxes', 'updateSeries', 'resize'] as const) {
+  for (const method of ['render', 'updateData', 'updateAxes', 'updateGuideLines', 'updateSeries', 'resize'] as const) {
     controller[method].mockReturnValue(controller);
   }
+  controller.setHiddenSeries.mockImplementation((selectors: string[]) => {
+    hiddenSeries.clear();
+    selectors.forEach((selector) => hiddenSeries.add(selector));
+    return controller;
+  });
   return controller;
 };
 
@@ -230,9 +272,10 @@ describe('KChartPanel controller lifecycle', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockUsePanelContext.mockReset();
+    mockUseTheme2.mockReturnValue(testTheme);
     controllers.length = 0;
-    mockCreateKChart.mockImplementation(() => {
-      const controller = makeController();
+    mockCreateKChart.mockImplementation(({ legend }) => {
+      const controller = makeController(legend?.hiddenSeries);
       controllers.push(controller);
       return controller;
     });
@@ -561,12 +604,85 @@ describe('KChartPanel controller lifecycle', () => {
     );
   });
 
-  it('snapshots visibility before destroying the SVG controller and renders a new Canvas controller', async () => {
+  it('updates Percentage guides and animated data across five refreshes without recreating the chart', async () => {
+    const props = panelProps();
+    const options = { ...props.options, showThresholds: true };
+    const rerender = await renderPanel({ ...props, options, data: percentageThresholdData(30) });
+    const [controller] = controllers;
+    const [config] = mockCreateKChart.mock.calls[0];
+    expect(config.animation).toBe(true);
+    expect(config.guideLines).toMatchObject({ visible: true, y: [{ value: 20 }] });
+
+    for (const max of [50, 70, 90, 110, 130]) {
+      await rerender({ data: percentageThresholdData(max) });
+    }
+
+    expect(mockCreateKChart).toHaveBeenCalledTimes(1);
+    expect(controller.destroy).not.toHaveBeenCalled();
+    expect(controller.render).toHaveBeenCalledTimes(1);
+    expect(controller.updateGuideLines).toHaveBeenCalledTimes(5);
+    expect(controller.updateData).toHaveBeenCalledTimes(5);
+    for (const [index, value] of [30, 40, 50, 60, 70].entries()) {
+      expect(controller.updateGuideLines).toHaveBeenNthCalledWith(index + 1, {
+        visible: true,
+        y: [expect.objectContaining({ value, label: `≥ ${value}` })],
+      });
+      expect(controller.updateGuideLines.mock.invocationCallOrder[index]).toBeLessThan(
+        controller.updateData.mock.invocationCallOrder[index]
+      );
+    }
+
+    await rerender({ data: percentageThresholdData(130) });
+    expect(controller.updateGuideLines).toHaveBeenCalledTimes(5);
+    expect(controller.updateData).toHaveBeenCalledTimes(6);
+  });
+
+  it('adds and removes guides without recreating the chart when margins stay the same', async () => {
+    const props = { ...panelProps(), data: percentageThresholdData(30) };
+    const rerender = await renderPanel(props);
+    const [controller] = controllers;
+    const [config] = mockCreateKChart.mock.calls[0];
+    expect(config.guideLines).toEqual({ visible: false, y: [] });
+
+    await rerender({ options: { ...props.options, showThresholds: true } });
+    await rerender({ options: { ...props.options, showThresholds: false } });
+
+    expect(mockCreateKChart).toHaveBeenCalledTimes(1);
+    expect(controller.updateGuideLines).toHaveBeenCalledTimes(2);
+    expect(controller.updateGuideLines).toHaveBeenNthCalledWith(1, {
+      visible: true,
+      y: [expect.objectContaining({ value: 20 })],
+    });
+    expect(controller.updateGuideLines).toHaveBeenNthCalledWith(2, { visible: false, y: [] });
+    expect(controller.updateData).not.toHaveBeenCalled();
+    expect(controller.render).toHaveBeenCalledTimes(1);
+    expect(controller.destroy).not.toHaveBeenCalled();
+  });
+
+  it('recreates the controller when a threshold label needs a wider margin', async () => {
+    const data = percentageThresholdData(30, 'Requests for the busiest endpoint', [
+      { name: 'Errors', values: [2, 4], config: {} },
+    ]);
+    const props = { ...panelProps(), data };
+    const rerender = await renderPanel(props);
+
+    await rerender({ options: { ...props.options, showThresholds: true } });
+
+    expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+    const [[initial], [next]] = mockCreateKChart.mock.calls;
+    expect(next.margin?.left).toBeGreaterThan(initial.margin?.left ?? 0);
+    expect(next.guideLines).toMatchObject({ visible: true, y: [{ value: 20 }] });
+    expect(controllers[0].destroy).toHaveBeenCalledTimes(1);
+    expect(controllers[0].updateGuideLines).not.toHaveBeenCalled();
+    expect(controllers[1].updateGuideLines).not.toHaveBeenCalled();
+  });
+
+  it('restores visibility before the first Canvas render after destroying the SVG controller', async () => {
     const props = panelProps();
     const rerender = await renderPanel(props);
     const [svg] = controllers;
     const selector = mockCreateKChart.mock.calls[0][0].series[0].selector;
-    svg.getState().hiddenSeries.add(selector);
+    svg.setHiddenSeries([selector, 'unmapped-selector']);
     svg.getState.mockClear();
     expect(createLineSeries).toHaveBeenCalledTimes(1);
 
@@ -578,23 +694,121 @@ describe('KChartPanel controller lifecycle', () => {
     expect(svg.getState.mock.invocationCallOrder[0]).toBeLessThan(svg.destroy.mock.invocationCallOrder[0]);
     expect(svg.destroy.mock.invocationCallOrder[0]).toBeLessThan(mockCreateKChart.mock.invocationCallOrder[1]);
     expect(createCanvasLineSeries).toHaveBeenCalledWith(expect.objectContaining({ selector }));
+    expect(mockCreateKChart.mock.calls[1][0].legend?.hiddenSeries).toEqual([selector]);
+    expect(controllers[1].getState().hiddenSeries).toEqual(new Set([selector]));
     expect(controllers[1].render).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('kchart-panel')).toHaveAttribute('data-renderer', 'canvas');
   });
 
-  it.todo('restores hidden series after SVG-to-Canvas recreation once KChart exposes a public legend visibility API');
+  it.each(['area', 'scatter'] as const)(
+    'restores individual legend entries when Line changes to %s',
+    async (chartType) => {
+      const props = panelProps();
+      const rerender = await renderPanel(props);
+      const selector = mockCreateKChart.mock.calls[0][0].series[0].selector;
+      controllers[0].getState().hiddenSeries.add(selector);
 
-  it('recreates the controller when the chart type changes', async () => {
+      await rerender({ options: { ...props.options, chartType } });
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+      expect(controllers[0].destroy).toHaveBeenCalledTimes(1);
+      expect(controllers[1].render).toHaveBeenCalledTimes(1);
+      expect(mockCreateKChart.mock.calls[1][0].legend?.hiddenSeries).toEqual([selector]);
+      expect(screen.getByTestId('kchart-panel')).toHaveAttribute('data-chart-type', chartType);
+    }
+  );
+
+  it('does not hide a differently mapped metric that reuses the same selector and display name', async () => {
     const props = panelProps();
-    const rerender = await renderPanel(props);
+    const options = { ...props.options, yField: 'Requests' };
+    const data = panelDataWithFields([
+      { name: 'Requests', values: [10, 20], config: { displayName: 'Total' } },
+      { name: 'Errors', values: [2, 4], config: { displayName: 'Total' } },
+    ]);
+    const rerender = await renderPanel({ ...props, options, data });
+    const [initial] = mockCreateKChart.mock.calls[0][0].series;
+    controllers[0].getState().hiddenSeries.add(initial.selector);
 
-    await rerender({ options: { ...props.options, chartType: 'area' } });
+    await rerender({ options: { ...options, chartType: 'area', yField: 'Errors' } });
 
     expect(mockCreateKChart).toHaveBeenCalledTimes(2);
-    expect(controllers[0].destroy).toHaveBeenCalledTimes(1);
-    expect(controllers[1].render).toHaveBeenCalledTimes(1);
-    expect(createAreaSeries).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('kchart-panel')).toHaveAttribute('data-chart-type', 'area');
+    const [config] = mockCreateKChart.mock.calls[1];
+    expect(config.series[0]).toMatchObject({ selector: initial.selector, displayName: initial.displayName });
+    expect(config.legend?.hiddenSeries).toEqual([]);
+    expect(controllers[1].getState().hiddenSeries).toEqual(new Set());
+  });
+
+  it.each(['line', 'column', 'candlestick'] as const)(
+    'restores %s legend entries across light and dark theme changes and destroys each controller once',
+    async (chartType) => {
+      const props = panelProps();
+      const options = { ...props.options, chartType, renderer: 'canvas' as const };
+      const data = ohlcPanelData();
+      const light = createTheme({ colors: { mode: 'light' } });
+      const dark = createTheme({ colors: { mode: 'dark' } });
+      mockUseTheme2.mockReturnValue(light);
+      const panel = () => <KChartPanel {...props} options={options} data={data} />;
+      const view = render(panel());
+      await act(async () => {});
+      const [initial] = mockCreateKChart.mock.calls[0];
+      const { selector } = initial.series[0];
+      controllers[0].getState().hiddenSeries.add(selector);
+
+      for (const theme of [dark, light]) {
+        mockUseTheme2.mockReturnValue(theme);
+        await act(async () => view.rerender(panel()));
+      }
+
+      expect(mockCreateKChart).toHaveBeenCalledTimes(3);
+      const [, [darkConfig], [lightConfig]] = mockCreateKChart.mock.calls;
+      expect(darkConfig).toMatchObject({ className: 'kchart-theme-dark', legend: { hiddenSeries: [selector] } });
+      expect(lightConfig).toMatchObject({ className: 'kchart-theme-light', legend: { hiddenSeries: [selector] } });
+      expect(controllers[2].destroy).not.toHaveBeenCalled();
+      view.unmount();
+      for (const controller of controllers) {
+        expect(controller.destroy).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
+
+  it.each([
+    ['line', 'column'],
+    ['column', 'line'],
+    ['column', 'candlestick'],
+    ['candlestick', 'line'],
+  ] as const)('does not migrate %s visibility to %s', async (from, to) => {
+    const props = panelProps();
+    const data = ohlcPanelData();
+    const rerender = await renderPanel({ ...props, options: { ...props.options, chartType: from }, data });
+    const { selector } = mockCreateKChart.mock.calls[0][0].series[0];
+    controllers[0].getState().hiddenSeries.add(selector);
+
+    await rerender({ options: { ...props.options, chartType: to } });
+
+    expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+    expect(mockCreateKChart.mock.calls[1][0].legend?.hiddenSeries).toEqual([]);
+  });
+
+  it('cleans up each Strict Mode controller and does not leak visibility across panel mounts', async () => {
+    const props = panelProps();
+    const view = render(
+      <React.StrictMode>
+        <KChartPanel {...props} />
+      </React.StrictMode>
+    );
+    await act(async () => {});
+    expect(mockCreateKChart).toHaveBeenCalledTimes(2);
+    const [replayed, active] = controllers;
+    expect(replayed.destroy).toHaveBeenCalledTimes(1);
+    expect(active.destroy).not.toHaveBeenCalled();
+    active.getState().hiddenSeries.add(mockCreateKChart.mock.calls[1][0].series[0].selector);
+
+    view.unmount();
+    expect(replayed.destroy).toHaveBeenCalledTimes(1);
+    expect(active.destroy).toHaveBeenCalledTimes(1);
+    await renderPanel(props);
+    expect(mockCreateKChart).toHaveBeenCalledTimes(3);
+    expect(mockCreateKChart.mock.calls[2][0].legend?.hiddenSeries).toEqual([]);
   });
 
   it('recreates candlesticks with the correct Close field after reordering fields with the same display name', async () => {

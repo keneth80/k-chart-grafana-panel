@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 (2026-12-05)
+
+- Update KChart to 1.32.0 for the legend restoration and fixed guide APIs.
+- Update Grafana threshold guides in place during data refreshes unless their labels change the required chart margins.
+- Preserve compatible legend visibility across chart recreation, including renderer, chart type, and theme changes.
 
 ## 1.1.0 (2026-12-04)
 
