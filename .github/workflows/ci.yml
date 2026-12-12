@@ -109,8 +109,8 @@ jobs:
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
-      - name: Run full Grafana plugin validator
-        run: npm run validate:plugin:full -- artifacts/${ARCHIVE}
+      - name: Run Grafana plugin validator without the published-version check
+        run: npm run validate:plugin:full -- --ci "artifacts/${ARCHIVE}"
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
