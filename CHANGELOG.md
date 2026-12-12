@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.3 (2026-12-12)
 
 - Add optional **Legend values** for time-axis Line charts: **Last non-null**,
   **Max**, and **Mean** in a sortable table with series visibility toggles.
