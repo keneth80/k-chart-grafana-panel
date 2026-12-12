@@ -75,7 +75,8 @@ import {
 } from '../kchart/renderRecovery';
 import { connectSharedCursor, isSharedCursorMode } from '../kchart/sharedCursor';
 import { timeRangeFromDomain } from '../kchart/timeRange';
-import type { KChartPanelOptions } from '../types';
+import { legendStatisticOptions, type KChartPanelOptions } from '../types';
+import { LegendSummary } from './LegendSummary';
 
 interface Props extends PanelProps<KChartPanelOptions> {}
 
@@ -303,6 +304,7 @@ type TooltipTargetHandler = (metric: KChartMetric | undefined, data: KChartPanel
 type TooltipContext = { model: KChartDataModel; options: KChartPanelOptions; timeZone: TimeZone };
 const metricIdentity = ({ key, fieldName, displayName, sourceIdentity }: KChartMetric) =>
   [key, fieldName, displayName, sourceIdentity] as const;
+const metricSeriesSelector = (index: number) => `kchart-grafana-series-${index}`;
 
 const createMetricSeries = (
   metric: KChartMetric,
@@ -312,7 +314,7 @@ const createMetricSeries = (
 ): KChartSeries<KChartPanelPoint> => {
   const chartType = options.chartType ?? 'line';
   const common = {
-    selector: `kchart-grafana-series-${index}`,
+    selector: metricSeriesSelector(index),
     displayName: metric.displayName,
     xField: '__x' as const,
     yField: metric.key,
@@ -630,6 +632,7 @@ const KChartPanelContent: React.FC<Props> = ({
   const [fallbackNotice, setFallbackNotice] = useState<string>();
   const [runtimeIssue, setRuntimeIssue] = useState<RuntimeIssue>();
   const [retryGeneration, setRetryGeneration] = useState(0);
+  const [summaryHidden, setSummaryHidden] = useState<ReadonlySet<string>>(() => new Set());
   const theme = useTheme2();
   const styles = useStyles2(getStyles);
   const panelContext = useAvailablePanelContext();
@@ -637,16 +640,41 @@ const KChartPanelContent: React.FC<Props> = ({
   const cursorSyncMode = readCursorSync?.();
   const chartType = options.chartType ?? 'line';
   const rendererSelectionKey = `${chartType}:${options.renderer}`;
+  const legendColumns = useMemo(
+    () =>
+      legendStatisticOptions
+        .map(({ value }) => value)
+        .filter((value) => Array.isArray(options.legendStats) && options.legendStats.includes(value)),
+    [options.legendStats]
+  );
+  const collectLegendStats = chartType === 'line' && options.showLegend && legendColumns.length > 0;
+  const statsFrom = collectLegendStats ? (data.timeRange ?? timeRange).from.valueOf() : undefined;
+  const statsTo = collectLegendStats ? (data.timeRange ?? timeRange).to.valueOf() : undefined;
   const model = useMemo(() => {
     // Grafana may update field overrides without replacing data.series.
     void fieldConfig;
-    return buildKChartDataModel(data.series, options.nullMode, {
-      xField: options.xField,
-      yField: chartType === 'candlestick' ? undefined : options.yField,
-      seriesField: chartType === 'candlestick' ? undefined : options.seriesField,
-      preserveDuplicateX: chartType === 'scatter',
-    });
-  }, [chartType, data.series, fieldConfig, options.nullMode, options.seriesField, options.xField, options.yField]);
+    return buildKChartDataModel(
+      data.series,
+      options.nullMode,
+      {
+        xField: options.xField,
+        yField: chartType === 'candlestick' ? undefined : options.yField,
+        seriesField: chartType === 'candlestick' ? undefined : options.seriesField,
+        preserveDuplicateX: chartType === 'scatter',
+      },
+      statsFrom !== undefined && statsTo !== undefined ? { from: statsFrom, to: statsTo } : undefined
+    );
+  }, [
+    chartType,
+    data.series,
+    fieldConfig,
+    options.nullMode,
+    options.seriesField,
+    options.xField,
+    options.yField,
+    statsFrom,
+    statsTo,
+  ]);
   const sharedCursorBus =
     model.xType === 'time' && isSharedCursorMode(cursorSyncMode) ? panelContext?.eventBus : undefined;
   const renderModel = useMemo(() => {
@@ -675,6 +703,27 @@ const KChartPanelContent: React.FC<Props> = ({
   );
   const chartError =
     model.error ?? (chartType === 'candlestick' && !candlestickMetrics ? candlestickFieldError : undefined);
+  const showSummary =
+    collectLegendStats &&
+    model.xType === 'time' &&
+    (model.hasFiniteData || Boolean(model.legendStats?.size)) &&
+    !chartError &&
+    data.state !== LoadingState.Error;
+  const summaryHeight = showSummary ? Math.min(144, Math.floor(height * 0.4), 1 + 28 * (model.metrics.length + 1)) : 0;
+  const chartHeight = height - summaryHeight;
+  const showChartLegend = options.showLegend && !showSummary;
+  const summaryRows = useMemo(
+    () =>
+      showSummary
+        ? model.metrics.map((metric, index) => ({
+            selector: metricSeriesSelector(index),
+            metric,
+            color: seriesColor(metric, index, theme),
+            statistics: model.legendStats?.get(metric.key),
+          }))
+        : [],
+    [model, showSummary, theme]
+  );
   const axisWarning = sharedYAxisWarning(model.metrics);
   const handleTooltipTarget = useCallback<TooltipTargetHandler>((metric, point) => {
     if (!metric?.getLinks) {
@@ -748,17 +797,29 @@ const KChartPanelContent: React.FC<Props> = ({
   const { margin, axes } = useMemo(() => {
     return {
       margin: {
-        top: options.showLegend ? 54 : 20,
+        top: showChartLegend ? 54 : 20,
         right: 24,
         bottom: options.xAxisTitle?.trim() ? 64 : 48,
         left,
       },
       axes:
         !chartError && renderModel.hasFiniteData && domainMetrics.length
-          ? createAxes(renderModel, domainMetrics, chartType, width, height, timeRange, timeZone, options, left)
+          ? createAxes(renderModel, domainMetrics, chartType, width, chartHeight, timeRange, timeZone, options, left)
           : [],
     };
-  }, [chartError, chartType, domainMetrics, height, left, options, renderModel, timeRange, timeZone, width]);
+  }, [
+    chartError,
+    chartHeight,
+    chartType,
+    domainMetrics,
+    left,
+    options,
+    renderModel,
+    showChartLegend,
+    timeRange,
+    timeZone,
+    width,
+  ]);
   // Axis geometry and formatting options can change independently of the data.
   // The callbacks read the latest display processors without relying on their identity.
   const axesKey = JSON.stringify([
@@ -775,7 +836,9 @@ const KChartPanelContent: React.FC<Props> = ({
     options,
     theme,
     width,
-    height,
+    height: chartHeight,
+    showChartLegend,
+    showSummary,
     timeZone,
     onChangeTimeRange,
     margin,
@@ -796,7 +859,7 @@ const KChartPanelContent: React.FC<Props> = ({
       tickFormat: (value: unknown) => renderContextRef.current.axes[index]?.tickFormat?.(value) ?? String(value),
     }));
   }, []);
-  const renderedSizeRef = useRef({ width, height });
+  const renderedSizeRef = useRef({ width, height: chartHeight });
   const seriesStyleKey = useMemo(
     () => resolveSeriesStyleKey(renderModel, options, theme),
     [options, renderModel, theme]
@@ -822,7 +885,8 @@ const KChartPanelContent: React.FC<Props> = ({
     downsample: options.downsample,
     downsampleStrategy: options.downsampleStrategy,
     downsamplePointsPerPixel: options.downsamplePointsPerPixel,
-    showLegend: options.showLegend,
+    showLegend: showChartLegend,
+    showSummary,
     showGrid: options.showGrid,
     showTooltip: options.showTooltip,
     enableTimeRangeZoom: options.enableTimeRangeZoom,
@@ -897,6 +961,29 @@ const KChartPanelContent: React.FC<Props> = ({
     setRetryGeneration((generation) => generation + 1);
   }, []);
 
+  const toggleSummarySeries = useCallback(
+    (selector: string) => {
+      const controller = controllerRef.current;
+      if (!controller) {
+        return;
+      }
+      try {
+        const hidden = new Set(controller.getState().hiddenSeries);
+        if (hidden.has(selector)) {
+          hidden.delete(selector);
+        } else {
+          hidden.add(selector);
+        }
+        controller.setHiddenSeries([...hidden]);
+        setSummaryHidden(hidden);
+        sharedCursorRef.current?.refresh();
+      } catch (error) {
+        recoverFromLifecycleFailure('update', error);
+      }
+    },
+    [recoverFromLifecycleFailure]
+  );
+
   useLayoutEffect(() => {
     let effectActive = true;
     const publishState = (update: () => void) => {
@@ -965,7 +1052,7 @@ const KChartPanelContent: React.FC<Props> = ({
               color: context.theme.colors.border.weak,
             },
             legend: {
-              visible: renderOptions.showLegend,
+              visible: context.showChartLegend,
               placement: 'top',
               selectable: true,
               hiddenSeries,
@@ -1050,6 +1137,9 @@ const KChartPanelContent: React.FC<Props> = ({
     publishState(() => {
       setActiveRenderer(renderAttempt.activeRenderer);
       setRuntimeIssue(undefined);
+      if (context.showSummary) {
+        setSummaryHidden(new Set(controller.getState().hiddenSeries));
+      }
       if (renderAttempt.didFallback) {
         setFallbackNotice(
           renderAttempt.primaryError
@@ -1140,7 +1230,7 @@ const KChartPanelContent: React.FC<Props> = ({
           failed.axesKey !== axesKey ||
           failed.guideLinesKey !== guideLinesKey ||
           failed.width !== width ||
-          failed.height !== height)
+          failed.height !== chartHeight)
       ) {
         failedContextRef.current = undefined;
         setRetryGeneration((generation) => generation + 1);
@@ -1150,9 +1240,9 @@ const KChartPanelContent: React.FC<Props> = ({
 
     let phase: KChartRenderPhase = 'resize';
     try {
-      if (renderedSizeRef.current.width !== width || renderedSizeRef.current.height !== height) {
-        controller.resize({ width, height });
-        renderedSizeRef.current = { width, height };
+      if (renderedSizeRef.current.width !== width || renderedSizeRef.current.height !== chartHeight) {
+        controller.resize({ width, height: chartHeight });
+        renderedSizeRef.current = { width, height: chartHeight };
       }
 
       phase = 'update';
@@ -1193,7 +1283,7 @@ const KChartPanelContent: React.FC<Props> = ({
     cursorSyncMode,
     guideLinesKey,
     handleTooltipTarget,
-    height,
+    chartHeight,
     readAxes,
     readRenderContext,
     recoverFromLifecycleFailure,
@@ -1232,9 +1322,15 @@ const KChartPanelContent: React.FC<Props> = ({
       </Alert>
     </div>
   ) : !model.hasFiniteData ? (
-    <div className={styles.state} data-testid="kchart-empty-state">
-      <Alert title="No numeric values" severity="info">
-        The selected fields do not contain finite numeric values in the current range.
+    <div
+      className={styles.state}
+      data-testid="kchart-empty-state"
+      style={showSummary ? { height: chartHeight, overflow: 'auto' } : undefined}
+    >
+      <Alert title={showSummary ? 'No plottable values' : 'No numeric values'} severity="info">
+        {showSummary
+          ? 'No points remain after applying the chart data settings.'
+          : 'The selected fields do not contain finite numeric values in the current range.'}
       </Alert>
     </div>
   ) : undefined;
@@ -1250,7 +1346,18 @@ const KChartPanelContent: React.FC<Props> = ({
         data-downsample-strategy={options.downsample ? (options.downsampleStrategy ?? 'auto') : 'off'}
         data-time-range-zoom={Boolean(options.enableTimeRangeZoom && model.xType === 'time')}
         className={styles.chart}
+        style={summaryHeight ? { bottom: summaryHeight } : undefined}
       />
+      {showSummary && (
+        <LegendSummary
+          height={summaryHeight}
+          columns={legendColumns}
+          rows={summaryRows}
+          hidden={summaryHidden}
+          canToggle={model.hasFiniteData}
+          onToggle={toggleSummarySeries}
+        />
+      )}
       {sharedCursorBus && (
         <div
           ref={sharedCrosshairRef}
@@ -1279,7 +1386,7 @@ const KChartPanelContent: React.FC<Props> = ({
       {!statusOverlay && activeDataLinks.links.length > 0 && (
         <DataLinksContextMenu
           links={() => activeDataLinks.links}
-          style={{ position: 'absolute', zIndex: 9, right: 8, bottom: 8 }}
+          style={{ position: 'absolute', zIndex: 9, right: 8, bottom: summaryHeight + 8 }}
         >
           {({ openMenu, targetClassName, triggerProps }) => {
             const compatibleTriggerProps = resolveDataLinkMenuTriggerProps({ openMenu, triggerProps });
@@ -1287,6 +1394,7 @@ const KChartPanelContent: React.FC<Props> = ({
               <span
                 {...compatibleTriggerProps}
                 className={`${styles.dataLink} ${compatibleTriggerProps ? styles.dataLinkPosition : ''} ${targetClassName ?? ''}`}
+                style={compatibleTriggerProps && summaryHeight ? { bottom: summaryHeight + 8 } : undefined}
                 data-testid="kchart-data-links"
               >
                 {activeDataLinks.links.length > 1 ? 'Data links' : 'Open data link'} ·{' '}

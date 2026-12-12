@@ -77,6 +77,7 @@ jest.mock('@grafana/ui', () => ({
     <a href={links()[0].href}>{children({})}</a>
   ),
   ErrorBoundaryAlert: ({ children }: React.PropsWithChildren) => <>{children}</>,
+  Icon: () => null,
   LoadingPlaceholder: () => null,
   usePanelContext: jest.fn(),
   useStyles2: (getStyles: (theme: GrafanaTheme2) => unknown) => getStyles(testTheme),
@@ -761,6 +762,86 @@ describe('KChartPanel controller lifecycle', () => {
       });
       expect(live.updateData).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('renders only selected legend statistics without rebuilding the live chart when columns change', async () => {
+    const props = panelProps();
+    const rerender = await renderPanel({ ...props, options: { ...props.options, legendStats: ['max'] } });
+    const table = within(screen.getByRole('table', { name: 'Series statistics' }));
+    expect(table.getByRole('columnheader', { name: 'Max' })).toBeVisible();
+    expect(table.getByRole('cell', { name: '20' })).toBeVisible();
+    expect(table.queryByRole('columnheader', { name: 'Mean' })).not.toBeInTheDocument();
+    expect(mockCreateKChart.mock.calls[0][0]).toMatchObject({ legend: { visible: false } });
+
+    await rerender({ options: { ...props.options, legendStats: ['mean'] } });
+
+    expect(table.getByRole('columnheader', { name: 'Mean' })).toBeVisible();
+    expect(table.getByRole('cell', { name: '15' })).toBeVisible();
+    expect(table.queryByRole('columnheader', { name: 'Max' })).not.toBeInTheDocument();
+    expect(mockCreateKChart).toHaveBeenCalledTimes(1);
+    expect(controllers[0].resize).not.toHaveBeenCalled();
+    expect(controllers[0].updateData).not.toHaveBeenCalled();
+  });
+
+  it('retains raw legend values when duplicate timestamp merging leaves no plottable points', async () => {
+    const props = panelProps();
+    const frame = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [initialFrom, initialFrom] },
+        { name: 'Requests', type: FieldType.number, values: [42, null], config: { decimals: 0 } },
+      ],
+    });
+    await renderPanel({
+      ...props,
+      data: { ...props.data, series: [frame] },
+      options: { ...props.options, legendStats: ['last', 'max', 'mean'] },
+    });
+
+    expect(screen.getByRole('heading', { name: 'No plottable values' })).toBeVisible();
+    expect(screen.getByTestId('kchart-empty-state')).toHaveStyle({ overflow: 'auto' });
+    const summary = within(screen.getByRole('table', { name: 'Series statistics' }));
+    expect(summary.getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['42', '42', '42']);
+    expect(summary.getByRole('button', { name: 'Requests' })).toBeDisabled();
+    expect(mockCreateKChart).not.toHaveBeenCalled();
+  });
+
+  it('restores visibility when switching between the legend list and summary table', async () => {
+    const props = panelProps();
+    const rerender = await renderPanel(props);
+    const [list] = controllers;
+    const selector = mockCreateKChart.mock.calls[0][0].series[0].selector;
+    list.setHiddenSeries([selector]);
+    expect(screen.queryByTestId('kchart-legend-summary')).not.toBeInTheDocument();
+
+    await rerender({ options: { ...props.options, legendStats: ['last'] } });
+
+    const summary = within(screen.getByRole('table', { name: 'Series statistics' }));
+    const toggle = summary.getByRole('button', { name: 'Requests' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    const [, table] = controllers;
+    fireEvent.click(toggle);
+    expect(table.setHiddenSeries).toHaveBeenLastCalledWith([]);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(toggle);
+    expect(table.setHiddenSeries).toHaveBeenLastCalledWith([selector]);
+
+    await rerender({ options: { ...props.options, legendStats: [] } });
+
+    expect(screen.queryByTestId('kchart-legend-summary')).not.toBeInTheDocument();
+    expect(mockCreateKChart).toHaveBeenCalledTimes(3);
+    expect(mockCreateKChart.mock.calls[2][0]).toMatchObject({ legend: { visible: true, hiddenSeries: [selector] } });
+  });
+
+  it('keeps the existing list on numeric Line axes even when statistics are selected', async () => {
+    const props = panelProps();
+    const frame = toDataFrame({ fields: [{ name: 'Requests', type: FieldType.number, values: [2, 4] }] });
+    await renderPanel({
+      ...props,
+      data: { ...props.data, series: [frame] },
+      options: { ...props.options, legendStats: ['max'] },
+    });
+    expect(screen.queryByTestId('kchart-legend-summary')).not.toBeInTheDocument();
+    expect(mockCreateKChart.mock.calls[0][0]).toMatchObject({ legend: { visible: true }, height: props.height });
   });
 
   it('adds and removes guides without recreating the chart when margins stay the same', async () => {

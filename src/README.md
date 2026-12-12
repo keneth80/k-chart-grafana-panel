@@ -5,17 +5,8 @@ KChart Panel brings the hybrid rendering pipeline from
 The same query can be rendered as Line, Column, Area, Scatter, or Candlestick.
 Line and Scatter support SVG, Canvas, and WebGL renderer selection.
 
-## Installation
-
-Install **KChart Panel** from **Administration > Plugins and data > Plugins**
-in Grafana Cloud or self-managed Grafana. The
-[KChart Panel catalog listing](https://grafana.com/grafana/plugins/keneth80-kchart-panel/)
-has an [installation tab](https://grafana.com/grafana/plugins/keneth80-kchart-panel/installation/)
-with CLI and ZIP instructions for self-managed Grafana.
-
 KChart Panel requires Grafana 12.3 or later and a query that returns numeric
-fields. After installing, add a visualization to your dashboard and select
-**KChart Panel**.
+fields.
 
 ## Chart types
 
@@ -67,6 +58,18 @@ Grafana data frames.
 - **Animate updates**
 - **Line width** for Line and Area charts
 - **Null values**: skip invalid values or replace with zero
+
+### Legend values
+
+For Line charts with a time axis, use **Legend values** to choose one or more
+columns: **Last non-null** (the most recent valid value), **Max** (the highest
+valid value), and **Mean** (the arithmetic average of valid values). Leave the
+setting empty to keep the existing legend list. Selecting any value displays a
+sortable table that retains the series visibility toggles.
+
+Values are calculated per series from the data returned for the panel's query
+range, before KChart downsampling, duplicate timestamp merging, or replacing
+nulls with zero. Null and other invalid samples are ignored.
 
 ### Shared crosshair and tooltip
 

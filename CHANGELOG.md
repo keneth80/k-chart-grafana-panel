@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add optional **Legend values** for time-axis Line charts: **Last non-null**,
+  **Max**, and **Mean** in a sortable table with series visibility toggles.
+- Remove the Installation section from the Grafana catalog README.
+
 ## 1.1.2 (2026-12-05)
 
 - Retain the space needed by threshold labels during data refreshes to avoid recreating charts when the labels get shorter.

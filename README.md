@@ -74,6 +74,18 @@ mapping, so existing dashboards continue to work without option migration.
 
 The adapter does not mutate Grafana data frames.
 
+## Legend values
+
+For Line charts with a time axis, use **Legend values** to choose one or more
+columns: **Last non-null** (the most recent valid value), **Max** (the highest
+valid value), and **Mean** (the arithmetic average of valid values). Leave the
+setting empty to keep the existing legend list. Selecting any value displays a
+sortable table that retains the series visibility toggles.
+
+Values are calculated per series from the data returned for the panel's query
+range, before KChart downsampling, duplicate timestamp merging, or replacing
+nulls with zero. Null and other invalid samples are ignored.
+
 ## Field styles and axes
 
 The panel enables Grafana's standard field configuration editors and applies

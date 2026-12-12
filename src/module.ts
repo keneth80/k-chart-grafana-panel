@@ -1,5 +1,5 @@
 import { FieldConfigProperty, FieldType, PanelPlugin } from '@grafana/data';
-import type { KChartPanelOptions } from './types';
+import { legendStatisticOptions, type KChartPanelOptions } from './types';
 import { KChartPanel } from './components/KChartPanel';
 import { migrateLegacyPanelOptions } from './kchart/optionsMigration';
 
@@ -139,6 +139,13 @@ export const plugin = new PanelPlugin<KChartPanelOptions>(KChartPanel)
         path: 'showLegend',
         name: 'Show legend',
         defaultValue: true,
+      })
+      .addMultiSelect({
+        path: 'legendStats',
+        name: 'Legend values',
+        description: 'Choose statistics for time series. Leave empty to keep the legend list.',
+        showIf: (options) => options.showLegend && (options.chartType ?? 'line') === 'line',
+        settings: { options: legendStatisticOptions, isClearable: true },
       })
       .addBooleanSwitch({
         path: 'showGrid',

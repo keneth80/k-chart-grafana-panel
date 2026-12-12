@@ -188,6 +188,44 @@ describe('buildKChartDataModel', () => {
     ]);
   });
 
+  it('collects raw time-window stats before duplicate-X and null-to-zero handling', () => {
+    const frame = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [999, 2000, 1000, 2000, 1500, 2000, 1750, 2001] },
+        { name: 'Value', type: FieldType.number, values: [300, -2, -9, -6, -3, null, Infinity, 400] },
+        { name: 'Gap', type: FieldType.number, values: [5, null, NaN, Infinity, null, null, null, 10] },
+      ],
+    });
+
+    const disabled = buildKChartDataModel([frame], 'zero');
+    const model = buildKChartDataModel([frame], 'zero', undefined, { from: 1000, to: 2000 });
+    const key = model.metrics[0].key;
+
+    expect(disabled).not.toHaveProperty('legendStats');
+    expect(model.data).toEqual(disabled.data);
+    expect(model.data.find((point) => Number(point.__x) === 2000)?.[key]).toBe(0);
+    expect(model.legendStats).toEqual(new Map([[key, { last: -6, max: -2, mean: -5 }]]));
+    expect(buildKChartDataModel([frame], 'skip', undefined, { from: 2000, to: 2000 }).legendStats).toEqual(
+      new Map([[key, { last: -6, max: -2, mean: -4 }]])
+    );
+    expect(buildKChartDataModel([frame], 'skip', undefined, { from: 3000, to: 4000 }).legendStats).toEqual(new Map());
+  });
+
+  it('does not overflow the mean for large finite samples', () => {
+    const frame = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1000, 2000] },
+        { name: 'Same sign', type: FieldType.number, values: [Number.MAX_VALUE, Number.MAX_VALUE] },
+        { name: 'Opposite signs', type: FieldType.number, values: [Number.MAX_VALUE, -Number.MAX_VALUE] },
+      ],
+    });
+
+    const model = buildKChartDataModel([frame], 'skip', undefined, { from: 1000, to: 2000 });
+
+    expect(model.legendStats?.get(model.metrics[0].key)?.mean).toBe(Number.MAX_VALUE);
+    expect(model.legendStats?.get(model.metrics[1].key)?.mean).toBe(0);
+  });
+
   it('preserves duplicate numeric X values for scatter-style data', () => {
     const frame = toDataFrame({
       fields: [
@@ -304,23 +342,43 @@ describe('buildKChartDataModel', () => {
   it('uses explicitly selected numeric X and Y fields', () => {
     const frame = toDataFrame({
       fields: [
+        { name: 'Time', type: FieldType.time, values: [1000, 2000] },
         { name: 'Index', type: FieldType.number, values: [10, 20] },
         { name: 'Temperature', type: FieldType.number, values: [21, 23] },
         { name: 'Humidity', type: FieldType.number, values: [40, 44] },
       ],
     });
 
-    const model = buildKChartDataModel([frame], 'skip', {
-      xField: 'Index',
-      yField: 'Humidity',
-    });
+    const model = buildKChartDataModel([frame], 'skip', { xField: 'Index', yField: 'Humidity' }, { from: 10, to: 20 });
 
     expect(model.xType).toBe('number');
+    expect(model).not.toHaveProperty('legendStats');
     expect(model.metrics.map((metric) => metric.fieldName)).toEqual(['Humidity']);
     expect(model.data).toEqual([
       { __x: 10, __kchart_baseline: 0, __metric_0: 40 },
       { __x: 20, __kchart_baseline: 0, __metric_0: 44 },
     ]);
+  });
+
+  it('only collects stats from time fields when selected X has mixed frame types', () => {
+    const timed = toDataFrame({
+      fields: [
+        { name: 'X', type: FieldType.time, values: [1000] },
+        { name: 'Value', type: FieldType.number, values: [4] },
+      ],
+    });
+    const numeric = toDataFrame({
+      fields: [
+        { name: 'X', type: FieldType.number, values: [1000] },
+        { name: 'Value', type: FieldType.number, values: [9] },
+      ],
+    });
+
+    const model = buildKChartDataModel([timed, numeric], 'skip', { xField: 'X' }, { from: 1000, to: 1000 });
+
+    expect(model.xType).toBe('time');
+    expect(model.metrics).toHaveLength(2);
+    expect(model.legendStats).toEqual(new Map([[model.metrics[0].key, { last: 4, max: 4, mean: 4 }]]));
   });
 
   it('pivots Time, Series and Value long-format fields into KChart series', () => {
@@ -404,6 +462,49 @@ describe('buildKChartDataModel', () => {
         '__series_15_frame-Query%20B_6_api-01': 19,
       },
     ]);
+  });
+
+  it('aggregates pivoted source samples by metric key even across identically named frames', () => {
+    const first = toDataFrame({
+      name: 'Shared',
+      refId: 'A',
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1000, 1000, 1500, 1000, 2000, 2001] },
+        { name: 'Host', type: FieldType.string, values: ['api-02', 'api-01', 'api-01', 'api-01', 'api-02', 'api-02'] },
+        { name: 'Value', type: FieldType.number, values: [0, 90, 4, 2, 6, 100] },
+      ],
+    });
+    const second = toDataFrame({
+      name: 'Shared',
+      refId: 'A',
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1000] },
+        { name: 'Host', type: FieldType.string, values: ['api-01'] },
+        { name: 'Value', type: FieldType.number, values: [19] },
+      ],
+    });
+
+    const model = buildKChartDataModel(
+      [first, second],
+      'skip',
+      { xField: 'Time', yField: 'Value', seriesField: 'Host' },
+      { from: 1000, to: 2000 }
+    );
+    const [firstApi01, secondApi01, firstApi02] = model.metrics;
+
+    expect(model.metrics.map((metric) => metric.displayName)).toEqual([
+      'Shared: api-01',
+      'Shared: api-01',
+      'Shared: api-02',
+    ]);
+    expect(model.data[0][firstApi01.key]).toBe(2);
+    expect(model.legendStats).toEqual(
+      new Map([
+        [firstApi01.key, { last: 4, max: 90, mean: 32 }],
+        [secondApi01.key, { last: 19, max: 19, mean: 19 }],
+        [firstApi02.key, { last: 6, max: 6, mean: 3 }],
+      ])
+    );
   });
 
   it('keeps long-format metric keys and order stable when category arrival order changes', () => {

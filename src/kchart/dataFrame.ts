@@ -56,12 +56,15 @@ export interface KChartAxisField extends KChartValueConfig {
   displayName: string;
 }
 
+export type KChartLegendStats = Partial<Record<'last' | 'max' | 'mean', number>>;
+
 export interface KChartDataModel {
   data: KChartPanelPoint[];
   metrics: KChartMetric[];
   xType: 'time' | 'number';
   hasFiniteData: boolean;
   xField?: KChartAxisField;
+  legendStats?: ReadonlyMap<string, KChartLegendStats>;
   error?: string;
 }
 
@@ -353,10 +356,46 @@ const populateMetricCaches = (data: KChartPanelPoint[], metrics: KChartMetric[])
   return hasFiniteData;
 };
 
+interface LegendStatsAccumulator {
+  last: number;
+  lastTime: number;
+  max: number;
+  mean: number;
+  count: number;
+}
+
+const accumulateLegendStats = (
+  accumulators: Map<string, LegendStatsAccumulator>,
+  key: string,
+  timestamp: number,
+  value: unknown
+): void => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return;
+  }
+
+  const stats = accumulators.get(key);
+  if (!stats) {
+    accumulators.set(key, { last: value, lastTime: timestamp, max: value, mean: value, count: 1 });
+    return;
+  }
+
+  if (timestamp >= stats.lastTime) {
+    stats.last = value;
+    stats.lastTime = timestamp;
+  }
+  stats.max = Math.max(stats.max, value);
+  stats.count += 1;
+  // Use a running mean to avoid overflowing the sum of finite samples.
+  const delta = value - stats.mean;
+  stats.mean += Number.isFinite(delta) ? delta / stats.count : value / stats.count - stats.mean / stats.count;
+};
+
 export const buildKChartDataModel = (
   frames: DataFrame[],
   nullMode: KChartNullMode,
-  mapping: KChartFieldMapping = {}
+  mapping: KChartFieldMapping = {},
+  legendStatsRange?: { from: number; to: number }
 ): KChartDataModel => {
   const xSelection = normalizedSelection(mapping.xField);
   const ySelection = normalizedSelection(mapping.yField);
@@ -379,6 +418,8 @@ export const buildKChartDataModel = (
   const rows = new Map<number, KChartPanelPoint>();
   const duplicateRows: KChartPanelPoint[] = [];
   const metrics: KChartMetric[] = [];
+  const legendAccumulators =
+    xType === 'time' && legendStatsRange ? new Map<string, LegendStatsAccumulator>() : undefined;
   const compatibleFrames = frames.filter((frame) => {
     if (xSelection) {
       return Boolean(findField(frame, frames, xSelection, isAxisField));
@@ -457,6 +498,10 @@ export const buildKChartDataModel = (
 
       const xValue = resolvedTime ?? resolvedNumber ?? rowIndex;
       const xKey = resolvedTime ? resolvedTime.getTime() : Number(xValue);
+      const rowLegendStats =
+        legendStatsRange && resolvedTime && xKey >= legendStatsRange.from && xKey <= legendStatsRange.to
+          ? legendAccumulators
+          : undefined;
       const row = (preserveDuplicateX ? undefined : rows.get(xKey)) ?? {
         __x: xValue,
         [KCHART_BASELINE_FIELD]: 0,
@@ -484,8 +529,11 @@ export const buildKChartDataModel = (
             categoryMetrics.set(categoryKey, metric);
             metrics.push(metric);
           }
-          const value = numericValue(valueAt(yField, rowIndex), nullMode);
-          row[metric.key] = value;
+          const rawValue = valueAt(yField, rowIndex);
+          if (rowLegendStats) {
+            accumulateLegendStats(rowLegendStats, metric.key, xKey, rawValue);
+          }
+          row[metric.key] = numericValue(rawValue, nullMode);
           metric.linkRowByX?.set(xKey, rowIndex);
           metric.linkRowByPoint?.set(row, rowIndex);
           hasMetricValue = true;
@@ -496,8 +544,11 @@ export const buildKChartDataModel = (
         if (rowIndex >= field.values.length) {
           return;
         }
-        const value = numericValue(valueAt(field, rowIndex), nullMode);
-        row[key] = value;
+        const rawValue = valueAt(field, rowIndex);
+        if (rowLegendStats) {
+          accumulateLegendStats(rowLegendStats, key, xKey, rawValue);
+        }
+        row[key] = numericValue(rawValue, nullMode);
         metric.linkRowByX?.set(xKey, rowIndex);
         metric.linkRowByPoint?.set(row, rowIndex);
         hasMetricValue = true;
@@ -532,11 +583,19 @@ export const buildKChartDataModel = (
       )
     : metrics;
 
-  return {
+  const model: KChartDataModel = {
     data,
     metrics: sortedMetrics,
     xType,
     hasFiniteData: populateMetricCaches(data, sortedMetrics),
     xField: resolvedXField,
   };
+  if (legendAccumulators) {
+    const legendStats = new Map<string, KChartLegendStats>();
+    for (const [key, { last, max, mean }] of legendAccumulators) {
+      legendStats.set(key, { last, max, mean });
+    }
+    model.legendStats = legendStats;
+  }
+  return model;
 };

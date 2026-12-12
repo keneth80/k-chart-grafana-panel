@@ -3,6 +3,13 @@ export type KChartChartType = 'line' | 'column' | 'area' | 'scatter' | 'candlest
 export type KChartNullMode = 'skip' | 'zero';
 export type KChartXAxisFormat = 'auto' | 'time' | 'date' | 'date-time' | 'number';
 export type KChartDownsampleStrategy = 'auto' | 'min-max' | 'lttb';
+export type KChartLegendStatistic = 'last' | 'max' | 'mean';
+
+export const legendStatisticOptions: Array<{ value: KChartLegendStatistic; label: string }> = [
+  { value: 'last', label: 'Last non-null' },
+  { value: 'max', label: 'Max' },
+  { value: 'mean', label: 'Mean' },
+];
 
 export interface KChartPanelOptions {
   chartType: KChartChartType;
@@ -15,6 +22,7 @@ export interface KChartPanelOptions {
   lowField?: string;
   closeField?: string;
   showLegend: boolean;
+  legendStats?: KChartLegendStatistic[];
   showGrid: boolean;
   showTooltip: boolean;
   enableTimeRangeZoom?: boolean;
