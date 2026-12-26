@@ -7,7 +7,7 @@ credentials, private URLs, and sensitive data from issues and pull requests.
 
 ## Local development
 
-Use Node.js 22 (the version in `.nvmrc` and CI), npm, and Docker with Compose
+Use Node.js 22.13 or later (CI uses the latest 22.x), npm, and Docker with Compose
 for local Grafana. The panel supports Grafana 12.3 and newer.
 
 From the repository root:

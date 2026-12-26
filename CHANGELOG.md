@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Override the test environment's parse5 dependency to 8.1.1 to address CVE-2026-133245.
+- Require Node.js 22.13 or later for the ESM parser and lint tools during development.
+- Update transitive dependencies for security fixes without changing the Grafana runtime requirements.
+
 ## 1.1.3 (2026-12-12)
 
 - Add optional **Legend values** for time-axis Line charts: **Last non-null**,

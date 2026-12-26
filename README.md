@@ -194,7 +194,7 @@ downsampling is enabled.
 
 ## Development
 
-Use Node.js 22 or later, npm, and a running Docker engine with Docker Compose.
+Use Node.js 22.13 or later, npm, and a running Docker engine with Docker Compose.
 Run the following commands from the repository root:
 
 1. Install the locked dependencies:
