@@ -6,6 +6,7 @@
 - Require Node.js 22.13 or later for the ESM parser and lint tools during development.
 - Update transitive dependencies for security fixes without changing the Grafana runtime requirements.
 - Update Grafana UI's React Router compatibility dependencies to 6.30.6 and `@remix-run/router` to 1.23.4.
+- Update `glob` to 14.0.9 and TypeScript ESLint to 8.77.0 to resolve security advisories in `glob` and `minimatch`.
 
 ## 1.1.3 (2026-12-12)
 
